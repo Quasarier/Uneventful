@@ -5,6 +5,7 @@ import { useAuth } from '@/components/auth-provider';
 import { createApiClient, errorMessage } from '@/lib/api-client';
 import type { UserProfile as ProfileData } from '@/lib/event-format';
 import { RecommendationSettings } from '@/components/recommendations';
+import { PrivacyControls } from '@/components/privacy-controls';
 
 export function Profile() {
   const { accessToken } = useAuth();
@@ -97,6 +98,7 @@ export function Profile() {
           </div>
         </dl>
       </div>
+      <PrivacyControls />
     </section>
   );
 }
