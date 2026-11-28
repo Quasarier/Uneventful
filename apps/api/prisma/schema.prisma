@@ -182,46 +182,69 @@ enum NotificationConsentAction {
   @@map("notification_consent_action")
 }
 
+enum PrivacyConsentType {
+  ATTENDEE_NAME_VISIBILITY
+  PRIVACY_NOTICE
+
+  @@map("privacy_consent_type")
+}
+
+enum AdminAccountDeletionStatus {
+  PENDING
+  APPROVED
+  COMPLETED
+  REJECTED
+  EXPIRED
+
+  @@map("admin_account_deletion_status")
+}
+
 model User {
-  id                       String                    @id @default(uuid()) @db.Uuid
-  // Keep account identifiers globally reserved after soft deletion.
-  email                    String                    @unique @db.VarChar(320)
-  googleSubject            String                    @unique @map("google_subject") @db.VarChar(255)
-  firstName                String                    @map("first_name") @db.VarChar(100)
-  lastName                 String                    @map("last_name") @db.VarChar(100)
-  avatarUrl                String?                   @map("avatar_url") @db.VarChar(2048)
-  role                     UserRole                  @default(STUDENT)
-  tokenVersion             Int                       @default(0) @map("token_version")
-  isActive                 Boolean                   @default(true) @map("is_active")
-  deletedAt                DateTime?                 @map("deleted_at") @db.Timestamptz(3)
-  createdAt                DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt                DateTime                  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
-  memberships              ClubMembership[]
-  createdClubs             Club[]                    @relation("ClubCreator")
-  createdEvents            Event[]                   @relation("EventCreator")
-  approvedEvents           Event[]                   @relation("EventApprover")
-  pendingEventImageUploads Event[]                   @relation("EventImageUploader")
-  requestedBookings        VenueBooking[]            @relation("BookingRequester")
-  reviewedBookings         VenueBooking[]            @relation("BookingReviewer")
-  rsvps                    Rsvp[]
-  checkedIns               CheckIn[]                 @relation("CheckInActor")
-  notifications            Notification[]
-  notificationPreferences  NotificationPreference[]
-  notificationConsents     NotificationConsent[]
-  pushSubscriptions        PushSubscription[]
-  followedClubs            ClubFollow[]
-  recommendationPreference RecommendationPreference?
-  recommendationConsents   RecommendationConsent[]
-  auditLogs                AuditLog[]
-  refreshTokens            RefreshToken[]
-  reportedContent          ModerationReport[]        @relation("ReportReporter")
-  resolvedReports          ModerationReport[]        @relation("ReportResolver")
-  requestedAdminGrants     AdminRoleGrantRequest[]   @relation("AdminGrantRequester")
-  approvedAdminGrants      AdminRoleGrantRequest[]   @relation("AdminGrantApprover")
-  targetedAdminGrants      AdminRoleGrantRequest[]   @relation("AdminGrantTarget")
+  id                        String                        @id @default(uuid()) @db.Uuid
+  email                     String                        @db.VarChar(320)
+  googleSubject             String                        @map("google_subject") @db.VarChar(255)
+  firstName                 String                        @map("first_name") @db.VarChar(100)
+  lastName                  String                        @map("last_name") @db.VarChar(100)
+  avatarUrl                 String?                       @map("avatar_url") @db.VarChar(2048)
+  role                      UserRole                      @default(STUDENT)
+  tokenVersion              Int                           @default(0) @map("token_version")
+  isActive                  Boolean                       @default(true) @map("is_active")
+  deletedAt                 DateTime?                     @map("deleted_at") @db.Timestamptz(3)
+  deletionRequestedAt       DateTime?                     @map("deletion_requested_at") @db.Timestamptz(3)
+  createdAt                 DateTime                      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                 DateTime                      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  memberships               ClubMembership[]
+  createdClubs              Club[]                        @relation("ClubCreator")
+  createdEvents             Event[]                       @relation("EventCreator")
+  approvedEvents            Event[]                       @relation("EventApprover")
+  pendingEventImageUploads  Event[]                       @relation("EventImageUploader")
+  requestedBookings         VenueBooking[]                @relation("BookingRequester")
+  reviewedBookings          VenueBooking[]                @relation("BookingReviewer")
+  rsvps                     Rsvp[]
+  checkedIns                CheckIn[]                     @relation("CheckInActor")
+  notifications             Notification[]
+  notificationPreferences   NotificationPreference[]
+  notificationConsents      NotificationConsent[]
+  pushSubscriptions         PushSubscription[]
+  followedClubs             ClubFollow[]
+  recommendationPreference  RecommendationPreference?
+  recommendationConsents    RecommendationConsent[]
+  privacyConsents           PrivacyConsent[]
+  auditLogs                 AuditLog[]
+  refreshTokens             RefreshToken[]
+  reportedContent           ModerationReport[]            @relation("ReportReporter")
+  resolvedReports           ModerationReport[]            @relation("ReportResolver")
+  requestedAdminGrants      AdminRoleGrantRequest[]       @relation("AdminGrantRequester")
+  approvedAdminGrants       AdminRoleGrantRequest[]       @relation("AdminGrantApprover")
+  targetedAdminGrants       AdminRoleGrantRequest[]       @relation("AdminGrantTarget")
+  requestedAccountDeletions AdminAccountDeletionRequest[] @relation("AccountDeletionRequester")
+  approvedAccountDeletions  AdminAccountDeletionRequest[] @relation("AccountDeletionApprover")
+  targetedAccountDeletions  AdminAccountDeletionRequest[] @relation("AccountDeletionTarget")
 
   @@index([role, isActive])
   @@index([deletedAt])
+  @@index([email], map: "users_email_idx")
+  @@index([googleSubject], map: "users_google_subject_idx")
   @@map("users")
 }
 
@@ -420,14 +443,14 @@ model VenueBooking {
 model Rsvp {
   id               String     @id @default(uuid()) @db.Uuid
   eventId          String     @map("event_id") @db.Uuid
-  userId           String     @map("user_id") @db.Uuid
+  userId           String?    @map("user_id") @db.Uuid
   status           RsvpStatus @default(GOING)
   waitlistPosition Int?       @map("waitlist_position")
   checkedInAt      DateTime?  @map("checked_in_at") @db.Timestamptz(3)
   createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   event            Event      @relation(fields: [eventId], references: [id], onDelete: Restrict)
-  user             User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  user             User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
   ticket           Ticket?
 
   @@unique([eventId, userId])
@@ -556,16 +579,19 @@ model NotificationConsent {
 }
 
 model PushSubscription {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String   @map("user_id") @db.Uuid
-  endpoint  String   @unique @db.VarChar(2048)
-  p256dh    String   @db.VarChar(128)
-  auth      String   @db.VarChar(128)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
-  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  endpointHash String    @unique(map: "push_subscriptions_endpoint_hash_key") @map("endpoint_hash") @db.Char(64)
+  endpoint     String    @db.VarChar(4096)
+  p256dh       String    @db.VarChar(512)
+  auth         String    @db.VarChar(512)
+  expiresAt    DateTime? @map("expires_at") @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user         User      @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   @@index([userId, createdAt])
+  @@index([expiresAt, updatedAt])
   @@map("push_subscriptions")
 }
 
@@ -588,6 +614,20 @@ model RecommendationConsent {
 
   @@index([userId, createdAt])
   @@map("recommendation_consents")
+}
+
+model PrivacyConsent {
+  id            String                    @id @default(uuid()) @db.Uuid
+  userId        String                    @map("user_id") @db.Uuid
+  type          PrivacyConsentType
+  action        NotificationConsentAction
+  source        String                    @db.VarChar(64)
+  noticeVersion String?                   @map("notice_version") @db.VarChar(32)
+  createdAt     DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  user          User                      @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, type, createdAt])
+  @@map("privacy_consents")
 }
 
 model AuditLog {
@@ -652,6 +692,26 @@ model AdminRoleGrantRequest {
   @@index([status, expiresAt])
   @@index([targetUserId, createdAt])
   @@map("admin_role_grant_requests")
+}
+
+model AdminAccountDeletionRequest {
+  id             String                     @id @default(uuid()) @db.Uuid
+  targetUserId   String                     @map("target_user_id") @db.Uuid
+  requestedById  String                     @map("requested_by_id") @db.Uuid
+  approvedById   String?                    @map("approved_by_id") @db.Uuid
+  status         AdminAccountDeletionStatus @default(PENDING)
+  reason         String                     @db.VarChar(1000)
+  approvalReason String?                    @map("approval_reason") @db.VarChar(1000)
+  expiresAt      DateTime                   @map("expires_at") @db.Timestamptz(3)
+  createdAt      DateTime                   @default(now()) @map("created_at") @db.Timestamptz(3)
+  resolvedAt     DateTime?                  @map("resolved_at") @db.Timestamptz(3)
+  target         User                       @relation("AccountDeletionTarget", fields: [targetUserId], references: [id], onDelete: Restrict)
+  requestedBy    User                       @relation("AccountDeletionRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  approvedBy     User?                      @relation("AccountDeletionApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+
+  @@index([status, expiresAt])
+  @@index([targetUserId, createdAt])
+  @@map("admin_account_deletion_requests")
 }
 
 model RefreshToken {

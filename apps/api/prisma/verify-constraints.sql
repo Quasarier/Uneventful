@@ -495,16 +495,18 @@ BEGIN
         WHEN unique_violation THEN NULL;
     END;
 
-    INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth)
+    INSERT INTO push_subscriptions (id, user_id, endpoint, endpoint_hash, p256dh, auth)
     VALUES (
         gen_random_uuid(), student_id, 'https://push.example.invalid/constraint-test',
+        encode(digest(convert_to('https://push.example.invalid/constraint-test', 'UTF8'), 'sha256'), 'hex'),
         repeat('A', 87), repeat('B', 22)
     );
 
     BEGIN
-        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth)
+        INSERT INTO push_subscriptions (id, user_id, endpoint, endpoint_hash, p256dh, auth)
         VALUES (
             gen_random_uuid(), student_id, 'https://push.example.invalid/constraint-test',
+            encode(digest(convert_to('https://push.example.invalid/constraint-test', 'UTF8'), 'sha256'), 'hex'),
             repeat('C', 87), repeat('D', 22)
         );
         RAISE EXCEPTION 'Expected a push endpoint to be unique.';
