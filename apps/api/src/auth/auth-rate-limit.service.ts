@@ -90,6 +90,9 @@ export type AuthRateLimitScope =
   | 'analytics-export-user'
   | 'recommendation-user'
   | 'moderation-report-user'
+  | 'privacy-export-user'
+  | 'privacy-action-user'
+  | 'privacy-consent-user'
   | 'admin-user';
 
 export interface RateLimitMessages {

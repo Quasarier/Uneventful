@@ -70,13 +70,9 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     try {
-      if (isAdminOnly) {
-        const session = await this.authService.authenticateAccessTokenSession(match[1]);
-        request.user = session.principal;
-        request.accessSession = session;
-      } else {
-        request.user = await this.authService.authenticateAccessToken(match[1]);
-      }
+      const session = await this.authService.authenticateAccessTokenSession(match[1]);
+      request.user = session.principal;
+      request.accessSession = session;
     } catch (error) {
       if (error instanceof UnauthorizedException) {
         if (isAdminOnly) {

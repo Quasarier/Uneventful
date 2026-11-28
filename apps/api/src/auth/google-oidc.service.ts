@@ -18,6 +18,7 @@ const identityClaimsSchema = z.object({
   email: z.string().email().max(320),
   email_verified: z.literal(true),
   nonce: z.string().min(1),
+  auth_time: z.number().int().positive(),
   given_name: z.string().max(100).optional(),
   family_name: z.string().max(100).optional(),
   name: z.string().max(201).optional(),
@@ -37,6 +38,7 @@ export interface GoogleIdentity {
   firstName: string;
   lastName: string;
   avatarUrl: string | null;
+  googleAuthenticatedAt?: Date;
 }
 
 export interface GoogleLoginStart {
@@ -48,6 +50,8 @@ export function validateGoogleIdentityClaims(
   payload: unknown,
   expectedDomain: string,
   expectedNonce: string,
+  maxAuthenticationAgeSeconds = 600,
+  now = Date.now(),
 ): GoogleIdentity {
   const parsed = identityClaimsSchema.safeParse(payload);
   if (!parsed.success) {
@@ -55,6 +59,13 @@ export function validateGoogleIdentityClaims(
   }
 
   const claims = parsed.data;
+  const googleAuthenticatedAt = new Date(claims.auth_time * 1000);
+  if (
+    googleAuthenticatedAt.getTime() > now + 30_000 ||
+    now - googleAuthenticatedAt.getTime() > maxAuthenticationAgeSeconds * 1000
+  ) {
+    throw new UnauthorizedException('A recent Google sign-in is required.');
+  }
   const email = claims.email.toLowerCase();
   const emailDomain = email.slice(email.lastIndexOf('@') + 1);
   const leftNonce = Buffer.from(claims.nonce);
@@ -80,6 +91,7 @@ export function validateGoogleIdentityClaims(
     email,
     firstName,
     lastName,
+    googleAuthenticatedAt,
     avatarUrl:
       claims.picture && new URL(claims.picture).protocol === 'https:' ? claims.picture : null,
   };
@@ -106,6 +118,7 @@ export class GoogleOidcService {
       code_challenge: codeChallenge,
       code_challenge_method: 'S256',
       hd: this.config.get('UNIVERSITY_EMAIL_DOMAIN', { infer: true }),
+      max_age: '0',
       prompt: 'select_account',
     }).toString();
 
@@ -176,6 +189,7 @@ export class GoogleOidcService {
       payload,
       this.config.get('UNIVERSITY_EMAIL_DOMAIN', { infer: true }),
       transaction.nonce,
+      this.config.get('PRIVACY_REAUTH_WINDOW_MINUTES', { infer: true }) * 60,
     );
   }
 

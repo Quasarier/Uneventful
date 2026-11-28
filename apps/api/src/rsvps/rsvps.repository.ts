@@ -8,7 +8,9 @@ import { randomUUID } from 'node:crypto';
 import {
   ClubVerificationStatus,
   EventStatus,
+  NotificationConsentAction,
   NotificationType,
+  PrivacyConsentType,
   RsvpStatus,
   TicketStatus,
   type Prisma,
@@ -49,7 +51,18 @@ const visibleRsvpEventSelect = {
 const eventAttendeeSelect = {
   status: true,
   waitlistPosition: true,
-  user: { select: { firstName: true, lastName: true } },
+  user: {
+    select: {
+      firstName: true,
+      lastName: true,
+      privacyConsents: {
+        where: { type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 1,
+        select: { action: true },
+      },
+    },
+  },
 } satisfies Prisma.RsvpSelect;
 
 type EventAttendeeRecord = Prisma.RsvpGetPayload<{ select: typeof eventAttendeeSelect }>;
@@ -169,7 +182,12 @@ export class RsvpsRepository {
       });
 
       const data: EventAttendeeDto[] = rsvps.map((rsvp) => ({
-        displayName: `${rsvp.user.firstName} ${rsvp.user.lastName}`.trim(),
+        displayName:
+          actor.role === 'ADMIN' ||
+          rsvp.user?.privacyConsents[0]?.action === NotificationConsentAction.GRANTED
+            ? `${rsvp.user?.firstName ?? ''} ${rsvp.user?.lastName ?? ''}`.trim() ||
+              'Private attendee'
+            : 'Private attendee',
         status: rsvp.status,
         waitlistPosition: rsvp.waitlistPosition,
       }));
@@ -450,10 +468,14 @@ export class RsvpsRepository {
       }
 
       const next = await tx.rsvp.findFirst({
-        where: { eventId, status: RsvpStatus.WAITLISTED },
+        where: { eventId, status: RsvpStatus.WAITLISTED, userId: { not: null } },
         orderBy: [{ waitlistPosition: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
       });
       if (!next) {
+        await this.markPromotionProcessed(tx, outboxId);
+        return;
+      }
+      if (!next.userId) {
         await this.markPromotionProcessed(tx, outboxId);
         return;
       }

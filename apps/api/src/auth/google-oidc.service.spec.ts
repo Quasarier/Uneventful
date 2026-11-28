@@ -50,6 +50,7 @@ describe('GoogleOidcService', () => {
     expect(authorization.searchParams.get('code_challenge_method')).toBe('S256');
     expect(authorization.searchParams.get('code_challenge')).toBe(expectedChallenge);
     expect(authorization.searchParams.get('hd')).toBe('example.edu');
+    expect(authorization.searchParams.get('max_age')).toBe('0');
   });
 
   it('creates a fresh OAuth transaction for each login attempt', () => {
@@ -140,6 +141,7 @@ describe('GoogleOidcService', () => {
           email: 'Student@Example.edu',
           email_verified: true,
           nonce: 'transaction-nonce',
+          auth_time: Math.floor(Date.now() / 1000),
           given_name: 'Student',
           family_name: 'User',
         },
@@ -151,6 +153,7 @@ describe('GoogleOidcService', () => {
       email: 'student@example.edu',
       firstName: 'Student',
       lastName: 'User',
+      googleAuthenticatedAt: expect.any(Date),
       avatarUrl: null,
     });
   });
@@ -181,6 +184,7 @@ describe('GoogleOidcService', () => {
           email: 'student@example.edu',
           email_verified: true,
           nonce: 'transaction-nonce',
+          auth_time: Math.floor(Date.now() / 1000),
           given_name: 'Student',
           family_name: 'User',
           ...changes,
@@ -189,5 +193,27 @@ describe('GoogleOidcService', () => {
         'transaction-nonce',
       ),
     ).toThrow(UnauthorizedException);
+  });
+
+  it('rejects stale Google authentication timestamps', () => {
+    const now = Date.now();
+    expect(() =>
+      validateGoogleIdentityClaims(
+        {
+          sub: 'google-subject-1',
+          hd: 'example.edu',
+          email: 'student@example.edu',
+          email_verified: true,
+          nonce: 'transaction-nonce',
+          auth_time: Math.floor((now - 11 * 60_000) / 1000),
+          given_name: 'Student',
+          family_name: 'User',
+        },
+        'example.edu',
+        'transaction-nonce',
+        10 * 60,
+        now,
+      ),
+    ).toThrow('A recent Google sign-in is required.');
   });
 });

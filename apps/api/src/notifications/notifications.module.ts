@@ -19,6 +19,7 @@ import { NotificationsService, PUSH_HOST_LOOKUP } from './notifications.service'
 import { resolvePushHost } from './push-endpoint';
 import { NOTIFICATION_PUSH_PROVIDER, VapidPushProvider } from './web-push-provider';
 import { UnsubscribeService } from './unsubscribe.service';
+import { PushSubscriptionCryptoService } from './push-subscription-crypto';
 
 @Module({
   imports: [
@@ -45,11 +46,17 @@ import { UnsubscribeService } from './unsubscribe.service';
     { provide: NOTIFICATION_PUSH_PROVIDER, useExisting: VapidPushProvider },
     { provide: PUSH_HOST_LOOKUP, useValue: resolvePushHost },
     NotificationsService,
+    PushSubscriptionCryptoService,
     UnsubscribeService,
     NotificationDeliveryService,
     NotificationDeliveryProcessor,
     NotificationOutboxDispatcher,
   ],
-  exports: [NotificationsService, UnsubscribeService, NotificationDeliveryService],
+  exports: [
+    NotificationsService,
+    UnsubscribeService,
+    NotificationDeliveryService,
+    PushSubscriptionCryptoService,
+  ],
 })
 export class NotificationsModule {}

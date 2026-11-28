@@ -28,6 +28,7 @@ import {
 } from './push-endpoint';
 import { PUSH_HOST_LOOKUP } from './notifications.service';
 import { NOTIFICATION_DELIVERY_LEASE_MS } from './notification.constants';
+import { PushSubscriptionCryptoService } from './push-subscription-crypto';
 
 const terminalStatuses = [
   NotificationDeliveryStatus.SENT,
@@ -84,6 +85,7 @@ export class NotificationDeliveryService {
     private readonly pushProvider: PushProvider,
     @Inject(PUSH_HOST_LOOKUP)
     private readonly hostLookup: PushHostLookup,
+    private readonly subscriptionCrypto: PushSubscriptionCryptoService,
   ) {}
 
   async deliver(deliveryId: string): Promise<void> {
@@ -300,7 +302,13 @@ export class NotificationDeliveryService {
       link: event?.id ? `/events/${encodeURIComponent(event.id)}` : '/events',
     };
     let sent = false;
-    for (const subscription of subscriptions) {
+    for (const storedSubscription of subscriptions) {
+      const subscription = {
+        ...storedSubscription,
+        endpoint: this.subscriptionCrypto.decrypt(storedSubscription.endpoint),
+        p256dh: this.subscriptionCrypto.decrypt(storedSubscription.p256dh),
+        auth: this.subscriptionCrypto.decrypt(storedSubscription.auth),
+      };
       let safe: boolean;
       try {
         safe = await isSafePushEndpoint(subscription.endpoint, this.hostLookup);

@@ -12,6 +12,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { AnalyticsModule } from './analytics/analytics.module';
 import { AdminModule } from './admin/admin.module';
 import { ClubsModule } from './clubs/clubs.module';
+import { PrivacyModule } from './privacy/privacy.module';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { ClubsModule } from './clubs/clubs.module';
     AnalyticsModule,
     AdminModule,
     ClubsModule,
+    PrivacyModule,
     DatabaseModule,
   ],
   controllers: [AppController],

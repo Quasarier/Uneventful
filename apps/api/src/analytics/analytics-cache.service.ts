@@ -77,6 +77,32 @@ export class AnalyticsCacheService {
     await this.deleteIndexed([`recommendations:user:index:${userId}`]);
   }
 
+  async clearRecommendationCaches(limit: number): Promise<number> {
+    let cursor = '0';
+    let deleted = 0;
+    try {
+      while (true) {
+        const [nextCursor, keys] = await this.redis.scan(
+          cursor,
+          'MATCH',
+          'recommendations:*',
+          'COUNT',
+          '250',
+        );
+        cursor = nextCursor;
+        const remaining = limit - deleted;
+        const batch = keys.slice(0, remaining);
+        if (batch.length > 0) deleted += await this.redis.unlink(...batch);
+        if (deleted >= limit || (cursor === '0' && batch.length === keys.length)) break;
+      }
+      return deleted;
+    } catch {
+      throw new ServiceUnavailableException(
+        'Recommendation cache cleanup is temporarily unavailable.',
+      );
+    }
+  }
+
   private async deleteIndexed(indexes: readonly string[]): Promise<void> {
     try {
       const pipeline = this.redis.pipeline();

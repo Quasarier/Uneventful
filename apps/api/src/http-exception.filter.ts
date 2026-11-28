@@ -83,6 +83,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
       : typeof rawMessage === 'string'
         ? rawMessage
         : 'Internal server error';
+    const maskedAdminNotFound =
+      status === HttpStatus.NOT_FOUND && 'adminOnly' in request && request.adminOnly === true;
     const path =
       status === HttpStatus.NOT_FOUND && request.route
         ? `${request.baseUrl}${request.route.path}`
@@ -95,7 +97,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
     response.status(status).json({
       statusCode: status,
       code: errorCodeFor(status),
-      message: status >= 500 ? 'Internal server error' : message,
+      message:
+        status >= 500
+          ? 'Internal server error'
+          : maskedAdminNotFound
+            ? 'Resource not found.'
+            : message,
       path,
     });
   }

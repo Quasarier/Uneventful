@@ -85,6 +85,7 @@ describe('validateEnvironment', () => {
     expect(message).toContain('NOTIFICATION_EMAIL_PROVIDER');
     expect(message).toContain('NOTIFICATION_UNSUBSCRIBE_SECRET');
     expect(message).toContain('WEB_PUSH_VAPID_PUBLIC_KEY');
+    expect(message).toContain('PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64');
     expect(message).not.toContain('test-session-secret');
   });
 

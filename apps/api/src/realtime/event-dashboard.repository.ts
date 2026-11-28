@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { RsvpStatus } from '../../generated/prisma/client';
+import {
+  NotificationConsentAction,
+  PrivacyConsentType,
+  RsvpStatus,
+} from '../../generated/prisma/client';
 import type { AuthPrincipal } from '../auth/auth.types';
 import { PrismaService } from '../database/prisma.service';
 import type { EventDashboardSnapshot } from './event-dashboard.types';
@@ -64,7 +68,18 @@ export class EventDashboardRepository {
               select: {
                 rsvp: {
                   select: {
-                    user: { select: { firstName: true, lastName: true } },
+                    user: {
+                      select: {
+                        firstName: true,
+                        lastName: true,
+                        privacyConsents: {
+                          where: { type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY },
+                          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                          take: 1,
+                          select: { action: true },
+                        },
+                      },
+                    },
                   },
                 },
               },
@@ -81,7 +96,10 @@ export class EventDashboardRepository {
         capacity: event.capacity,
         recentCheckIns: recent.map((record) => ({
           displayName:
-            `${record.ticket.rsvp.user.firstName} ${record.ticket.rsvp.user.lastName}`.trim(),
+            record.ticket.rsvp.user?.privacyConsents[0]?.action ===
+            NotificationConsentAction.GRANTED
+              ? `${record.ticket.rsvp.user.firstName} ${record.ticket.rsvp.user.lastName}`.trim()
+              : 'Private attendee',
           checkedInAt: record.checkedInAt.toISOString(),
         })),
       };

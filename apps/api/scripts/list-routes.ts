@@ -27,6 +27,7 @@ Object.assign(process.env, {
   GOOGLE_CLIENT_SECRET: randomBytes(32).toString('base64'),
   GOOGLE_CALLBACK_URL: 'http://localhost:3001/api/v1/auth/google/callback',
   UNIVERSITY_EMAIL_DOMAIN: 'example.edu',
+  CAMPUS_TIME_ZONE: 'America/New_York',
   WEB_ORIGIN: 'http://localhost:3000',
   SESSION_SECRET: randomBytes(32).toString('base64'),
   JWT_PRIVATE_KEY_B64: randomBytes(32).toString('base64'),
