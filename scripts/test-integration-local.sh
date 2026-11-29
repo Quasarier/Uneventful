@@ -91,6 +91,34 @@ run_pnpm() {
   fi
 }
 
+run_ci_seed() {
+  if [ "$PNPM_MODE" = "native" ]; then
+    env \
+      -u REDIS_URL \
+      -u TEST_DATABASE_URL \
+      -u TEST_MIGRATION_DATABASE_URL \
+      -u TEST_REDIS_URL \
+      -u SHADOW_DATABASE_URL \
+      -u OBJECT_STORAGE_ENDPOINT \
+      -u AWS_ACCESS_KEY_ID \
+      -u AWS_SECRET_ACCESS_KEY \
+      -u PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64 \
+      -u UNEVENTFUL_MIGRATOR_DB_PASSWORD \
+      -u UNEVENTFUL_APP_DB_PASSWORD \
+      CI=true \
+      DATABASE_URL="$DATABASE_URL" \
+      MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL" \
+      NODE_ENV=test \
+      corepack pnpm --filter @uneventful/api db:seed
+  else
+    CI=true \
+      DATABASE_URL="$DATABASE_URL" \
+      MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL" \
+      NODE_ENV=test \
+      run_pnpm --filter @uneventful/api db:seed
+  fi
+}
+
 for url_name in \
   DATABASE_URL \
   MIGRATION_DATABASE_URL \
@@ -110,6 +138,21 @@ if ! command -v docker >/dev/null 2>&1; then
   echo "Docker is required to run the local integration suite." >&2
   exit 1
 fi
+
+if command -v cygpath >/dev/null 2>&1; then
+  REPO_ROOT_MOUNT="$(cygpath -m "$REPO_ROOT")"
+else
+  REPO_ROOT_MOUNT="$REPO_ROOT"
+fi
+echo "Running the CI Semgrep scan..."
+MSYS_NO_PATHCONV=1 docker run --rm \
+  -v "$REPO_ROOT_MOUNT:/src:ro" \
+  -w /src \
+  semgrep/semgrep:1.185.0 \
+  semgrep scan --error \
+    --exclude='**/.next/**' --exclude='**/dist/**' \
+    --exclude='**/node_modules/**' --exclude='**/coverage/**' \
+    --config p/owasp-top-ten --config p/typescript apps
 
 POSTGRES_DB="uneventful_ci"
 POSTGRES_USER="uneventful_ci_bootstrap"
@@ -267,7 +310,7 @@ run_pnpm --filter @uneventful/api exec prisma migrate diff \
   --exit-code
 
 echo "Seeding the disposable database to match CI..."
-run_pnpm --filter @uneventful/api db:seed
+run_ci_seed
 
 echo "Verifying database constraints and application-role privileges..."
 MIGRATION_DATABASE_URL="$DATABASE_URL" \

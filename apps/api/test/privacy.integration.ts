@@ -47,6 +47,7 @@ import { UnsubscribeService } from '../src/notifications/unsubscribe.service';
 import { E2eHttpExceptionFilter } from './e2e/e2e-http-exception.filter';
 import { HttpExceptionFilter } from '../src/http-exception.filter';
 import {
+  decryptPushSubscriptionField,
   encryptPushSubscriptionField,
   hashPushEndpoint,
 } from '../src/notifications/push-subscription-crypto';
@@ -526,6 +527,9 @@ describe('privacy and data protection integration', () => {
     expect(encrypted.p256dh).toMatch(/^enc:v1:/);
     expect(encrypted.auth).toMatch(/^enc:v1:/);
     expect(encrypted.endpointHash).toBe(hashPushEndpoint(endpoint));
+    expect(decryptPushSubscriptionField(encrypted.endpoint, pushEncryptionKey)).toBe(endpoint);
+    expect(decryptPushSubscriptionField(encrypted.p256dh, pushEncryptionKey)).toBe(p256dh);
+    expect(decryptPushSubscriptionField(encrypted.auth, pushEncryptionKey)).toBe(authKey);
     expect(await encryptLegacyPushSubscriptions(prisma, pushEncryptionKey, true)).toBe(0);
     expect(await encryptLegacyPushSubscriptions(prisma, pushEncryptionKey)).toBe(0);
     expect(
