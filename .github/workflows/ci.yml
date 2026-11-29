@@ -316,32 +316,56 @@ jobs:
           }
           trap cleanup EXIT
 
-          export DATABASE_URL="postgresql://uneventful_app:${E2E_APP_DB_PASSWORD}@localhost:5432/uneventful_ci?schema=public"
-          export REDIS_URL="redis://localhost:6379"
-          export OBJECT_STORAGE_ENDPOINT="http://localhost:7070"
-          export AWS_ACCESS_KEY_ID="$E2E_S3_ACCESS_KEY"
-          export AWS_SECRET_ACCESS_KEY="$E2E_S3_SECRET_KEY"
-          export E2E_TEST_AUTH_BYPASS=1
-          export E2E_TEST_AUTH_BYPASS_SECRET="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
-          export NODE_ENV=test
-          export PORT=3001
-          export WEB_ORIGIN=http://localhost:3000
-          pnpm --filter @uneventful/api test:e2e:server >"$log" 2>&1 &
+          (
+            cd "$GITHUB_WORKSPACE/apps/api"
+            exec node --import tsx test/e2e/server.ts
+          ) >"$log" 2>&1 &
           api_pid=$!
 
           ready=0
-          for attempt in {1..60}; do
-            if ! kill -0 "$api_pid" 2>/dev/null; then
+          last_http_status='000'
+          readiness_url="http://localhost:${PORT}/api/v1/health/ready"
+          deadline=$((SECONDS + 90))
+          while (( SECONDS < deadline )); do
+            poll_started_at=$SECONDS
+            poll_timeout=2
+            remaining=$((deadline - SECONDS))
+            if (( remaining <= 0 )); then
               break
             fi
-            if curl --fail --silent http://localhost:3001/api/v1/health/ready >/dev/null; then
+            if (( remaining < poll_timeout )); then
+              poll_timeout=$remaining
+            fi
+            last_http_status="$(
+              curl --silent --output /dev/null --write-out '%{http_code}' \
+                --connect-timeout "$poll_timeout" \
+                --max-time "$poll_timeout" \
+                "$readiness_url" 2>/dev/null || true
+            )"
+            if [[ "$last_http_status" == '200' ]]; then
               ready=1
               break
             fi
-            sleep 2
+            if ! kill -0 "$api_pid" 2>/dev/null; then
+              break
+            fi
+            remaining=$((deadline - SECONDS))
+            if (( remaining <= 0 )); then
+              break
+            fi
+            sleep_for=$((2 - (SECONDS - poll_started_at)))
+            if (( sleep_for > remaining )); then
+              sleep_for=$remaining
+            fi
+            if (( sleep_for > 0 )); then
+              sleep "$sleep_for"
+            fi
           done
           if [[ "$ready" != 1 ]]; then
-            echo "The API did not become ready for the ZAP scan." >&2
+            echo "The API did not become ready within 90 seconds for the ZAP scan." >&2
+            echo "Last readiness HTTP status: $last_http_status" >&2
+            echo "API process log (last 100 lines):" >&2
+            tail -n 100 "$log" >&2
             exit 1
           fi
 
@@ -367,9 +391,18 @@ jobs:
               -J /zap/wrk/zap-api-report.json
           node scripts/check-zap-findings.mjs "$RUNNER_TEMP/zap-api-report.json"
         env:
+          DATABASE_URL: postgresql://uneventful_app:${{ env.E2E_APP_DB_PASSWORD }}@localhost:5432/uneventful_ci?schema=public
+          REDIS_URL: redis://localhost:6379
+          OBJECT_STORAGE_ENDPOINT: http://localhost:7070
+          AWS_ACCESS_KEY_ID: ${{ env.E2E_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.E2E_S3_SECRET_KEY }}
+          E2E_TEST_AUTH_BYPASS: '1'
+          E2E_TEST_AUTH_BYPASS_SECRET: ${{ env.E2E_TEST_AUTH_BYPASS_SECRET }}
+          NODE_ENV: test
+          PORT: '3001'
+          WEB_ORIGIN: http://localhost:3000
+          CAMPUS_TIME_ZONE: America/New_York
           E2E_APP_DB_PASSWORD: ${{ env.E2E_APP_DB_PASSWORD }}
-          E2E_S3_ACCESS_KEY: ${{ env.E2E_S3_ACCESS_KEY }}
-          E2E_S3_SECRET_KEY: ${{ env.E2E_S3_SECRET_KEY }}
 
       - name: Stop disposable object-storage service
         if: always()
