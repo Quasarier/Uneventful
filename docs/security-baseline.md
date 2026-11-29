@@ -371,3 +371,12 @@ failure enabled, and inventories installed license expressions. The current
 inventory includes the optional Windows `@img/sharp-win32-x64` package with
 `Apache-2.0 AND LGPL-3.0-or-later`; review platform-specific binary
 redistribution obligations before distributing that package.
+
+### Licence review
+
+The narrowly scoped LGPL inventory exception covers only
+`@img/sharp-libvips-linux-x64` and `@img/sharp-libvips-linuxmusl-x64`. These are
+unmodified, server-side, dynamically linked binaries; their LGPL notices are
+retained. This exception does not approve other packages under the LGPL
+expression. The LGPL notice and distribution obligations must be reviewed by
+the college's legal office before any distribution.
