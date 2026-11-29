@@ -86,7 +86,7 @@ run_pnpm() {
   if [ "$PNPM_MODE" = "native" ]; then
     corepack pnpm "$@"
   else
-    export WSLENV="${WSLENV:+$WSLENV:}DATABASE_URL:MIGRATION_DATABASE_URL:SHADOW_DATABASE_URL:REDIS_URL:TEST_DATABASE_URL:TEST_MIGRATION_DATABASE_URL:TEST_REDIS_URL:OBJECT_STORAGE_ENDPOINT:AWS_ACCESS_KEY_ID:AWS_SECRET_ACCESS_KEY:NODE_ENV"
+    export WSLENV="${WSLENV:+$WSLENV:}DATABASE_URL:MIGRATION_DATABASE_URL:SHADOW_DATABASE_URL:REDIS_URL:TEST_DATABASE_URL:TEST_MIGRATION_DATABASE_URL:TEST_REDIS_URL:OBJECT_STORAGE_ENDPOINT:AWS_ACCESS_KEY_ID:AWS_SECRET_ACCESS_KEY:PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64:NODE_ENV"
     cmd.exe /d /s /c "corepack pnpm $*"
   fi
 }
@@ -117,6 +117,7 @@ BOOTSTRAP_PASSWORD="$("$NODE_BIN" -p "require('node:crypto').randomBytes(24).toS
 MIGRATOR_PASSWORD="$("$NODE_BIN" -p "require('node:crypto').randomBytes(24).toString('base64url')")"
 APP_PASSWORD="$("$NODE_BIN" -p "require('node:crypto').randomBytes(24).toString('base64url')")"
 REDIS_PASSWORD="$("$NODE_BIN" -p "require('node:crypto').randomBytes(24).toString('base64url')")"
+PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64="$("$NODE_BIN" -p "require('node:crypto').randomBytes(32).toString('base64')")"
 OBJECT_STORAGE_ACCESS_KEY="e2e$("$NODE_BIN" -p "require('node:crypto').randomBytes(12).toString('hex')")"
 OBJECT_STORAGE_SECRET_KEY="$("$NODE_BIN" -p "require('node:crypto').randomBytes(32).toString('hex')")"
 
@@ -240,6 +241,7 @@ fi
 export DATABASE_URL MIGRATION_DATABASE_URL SHADOW_DATABASE_URL TEST_DATABASE_URL
 export TEST_MIGRATION_DATABASE_URL TEST_REDIS_URL REDIS_URL
 export OBJECT_STORAGE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+export PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64
 export NODE_ENV=test
 export UNEVENTFUL_MIGRATOR_DB_PASSWORD="$MIGRATOR_PASSWORD"
 export UNEVENTFUL_APP_DB_PASSWORD="$APP_PASSWORD"
@@ -253,6 +255,10 @@ docker exec -i \
 
 echo "Applying all migrations to the disposable PostgreSQL database..."
 run_pnpm --filter @uneventful/api db:deploy
+echo "Dry-running legacy push-subscription encryption..."
+run_pnpm --filter @uneventful/api privacy:encrypt-push-subscriptions --dry-run
+echo "Encrypting any legacy push-subscription data..."
+run_pnpm --filter @uneventful/api privacy:encrypt-push-subscriptions
 
 echo "Verifying Prisma migrations match the schema..."
 run_pnpm --filter @uneventful/api exec prisma migrate diff \
@@ -298,7 +304,7 @@ const count = (suites) => suites.reduce(
   0
 );
 const testCount = count(report.suites);
-const minimum = 36;
+const minimum = 38;
 console.log(`Playwright test count: ${testCount}`);
 if (testCount < minimum) {
   console.error(`The Playwright suite contains ${testCount} tests; minimum is ${minimum}.`);
@@ -318,7 +324,7 @@ node - "$INTEGRATION_RESULTS" <<'NODE'
 const fs = require('node:fs');
 const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const count = report.numTotalTests;
-const minimum = 118;
+const minimum = 134;
 console.log(`API integration test count: ${count}`);
 if (!Number.isSafeInteger(count) || count < minimum) {
 console.error(`The API integration suite ran ${count} tests; minimum is ${minimum}.`);
