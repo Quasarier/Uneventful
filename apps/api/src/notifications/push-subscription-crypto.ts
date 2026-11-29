@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Environment } from '../config/environment';
 
 const PREFIX = 'enc:v1:';
+const AUTH_TAG_LENGTH = 16;
 
 export function hashPushEndpoint(endpoint: string): string {
   return createHash('sha256').update(endpoint, 'utf8').digest('hex');
@@ -15,7 +16,7 @@ export function encryptPushSubscriptionField(value: string, keyB64: string): str
     throw new ServiceUnavailableException('Push subscription encryption is unavailable.');
   }
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: AUTH_TAG_LENGTH });
   const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
   return `${PREFIX}${iv.toString('base64url')}:${cipher.getAuthTag().toString('base64url')}:${ciphertext.toString('base64url')}`;
 }
@@ -29,9 +30,15 @@ export function decryptPushSubscriptionField(value: string, keyB64: string): str
   if (key.length !== 32 || !ivPart || !tagPart || ciphertextPart === undefined || extraPart) {
     throw new ServiceUnavailableException('Push subscription data is unavailable.');
   }
+  const authTag = Buffer.from(tagPart, 'base64url');
+  if (authTag.length !== AUTH_TAG_LENGTH) {
+    throw new ServiceUnavailableException('Push subscription data is unavailable.');
+  }
   try {
-    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivPart, 'base64url'));
-    decipher.setAuthTag(Buffer.from(tagPart, 'base64url'));
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivPart, 'base64url'), {
+      authTagLength: AUTH_TAG_LENGTH,
+    });
+    decipher.setAuthTag(authTag);
     return Buffer.concat([
       decipher.update(Buffer.from(ciphertextPart, 'base64url')),
       decipher.final(),
