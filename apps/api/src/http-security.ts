@@ -1,3 +1,5 @@
+import type { Express } from 'express';
+
 export function createCorsOptions(webOrigin: string) {
   return {
     origin: [webOrigin],
@@ -7,6 +9,10 @@ export function createCorsOptions(webOrigin: string) {
     exposedHeaders: ['Content-Disposition'],
     maxAge: 600,
   };
+}
+
+export function disableExpressPoweredBy(app: Pick<Express, 'disable'>): void {
+  app.disable('x-powered-by');
 }
 
 export const helmetOptions = {

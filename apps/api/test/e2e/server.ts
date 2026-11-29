@@ -3,7 +3,7 @@ import { randomBytes, generateKeyPairSync } from 'node:crypto';
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
-import { CreateBucketCommand, S3Client } from '@aws-sdk/client-s3';
+import { CreateBucketCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3';
 import webPush from 'web-push';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
@@ -11,7 +11,7 @@ import type { Environment } from '../../src/config/environment';
 import { E2eHttpExceptionFilter } from './e2e-http-exception.filter';
 import { configureRequestBodyLimits } from '../../src/request-body-limits';
 import { RealtimeIoAdapter } from '../../src/realtime/realtime-io.adapter';
-import { createCorsOptions, helmetOptions } from '../../src/http-security';
+import { createCorsOptions, disableExpressPoweredBy, helmetOptions } from '../../src/http-security';
 import { assertE2eTestEnvironment } from './test-only-environment';
 import { installDecoratorMetadataForTsx } from './install-decorator-metadata';
 
@@ -68,7 +68,13 @@ async function createTestBucket(): Promise<void> {
     credentials: { accessKeyId: accessKey, secretAccessKey: secretKey },
   });
   try {
-    await client.send(new CreateBucketCommand({ Bucket: 'uneventful-e2e-assets' }));
+    try {
+      await client.send(new CreateBucketCommand({ Bucket: 'uneventful-e2e-assets' }));
+    } catch (error) {
+      if (!(error instanceof S3ServiceException) || error.name !== 'BucketAlreadyOwnedByYou') {
+        throw error;
+      }
+    }
   } finally {
     client.destroy();
   }
@@ -91,6 +97,7 @@ async function bootstrap(): Promise<void> {
   app.getHttpAdapter().getInstance().set('trust proxy', 0);
   configureRequestBodyLimits(app);
   app.setGlobalPrefix('api/v1');
+  disableExpressPoweredBy(app.getHttpAdapter().getInstance());
   app.use(helmet(helmetOptions));
   app.enableCors(createCorsOptions(config.get('WEB_ORIGIN', { infer: true })));
   app.useGlobalPipes(
