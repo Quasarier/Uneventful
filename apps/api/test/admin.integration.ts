@@ -41,6 +41,7 @@ import { VenuesService } from '../src/venues/venues.service';
 import { ConfigService } from '@nestjs/config';
 import { HttpExceptionFilter } from '../src/http-exception.filter';
 import { AnalyticsService } from '../src/analytics/analytics.service';
+import { hashGoogleSubject } from '../src/auth/google-subject-hash';
 
 let authService: AuthService;
 let authConfig: ConfigService<Environment, true>;
@@ -1348,7 +1349,7 @@ describe('admin access PostgreSQL/Redis integration', () => {
     await prisma!.user.create({
       data: {
         id: userId,
-        googleSubject,
+        googleSubject: hashGoogleSubject(googleSubject),
         email,
         firstName: 'Admin',
         lastName: 'Integration',

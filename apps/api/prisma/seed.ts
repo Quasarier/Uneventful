@@ -1,5 +1,6 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient, type Prisma } from '../generated/prisma/client';
+import { hashGoogleSubject } from '../src/auth/google-subject-hash';
 
 const nodeEnvironment = process.env.NODE_ENV;
 if (nodeEnvironment === 'production') {
@@ -25,51 +26,53 @@ function futureDate(daysFromNow: number, hourUtc: number): Date {
   return date;
 }
 
+async function upsertActiveUser(
+  email: string,
+  values: {
+    googleSubject: string;
+    firstName: string;
+    lastName: string;
+    role: 'ADMIN' | 'ORGANIZER' | 'STUDENT';
+  },
+) {
+  const existing = await prisma.user.findFirst({
+    where: { email, deletedAt: null },
+    select: { id: true },
+  });
+  if (existing) {
+    return prisma.user.update({
+      where: { id: existing.id },
+      data: { ...values, isActive: true },
+    });
+  }
+  return prisma.user.create({ data: { email, ...values } });
+}
+
 async function seed(): Promise<void> {
   const [admin, organizer, student, waitlistedStudent] = await Promise.all([
-    prisma.user.upsert({
-      where: { email: 'admin@example.edu' },
-      update: { firstName: 'Avery', lastName: 'Administrator', role: 'ADMIN', isActive: true },
-      create: {
-        email: 'admin@example.edu',
-        googleSubject: 'seed-google-subject-admin',
-        firstName: 'Avery',
-        lastName: 'Administrator',
-        role: 'ADMIN',
-      },
+    upsertActiveUser('admin@example.edu', {
+      googleSubject: hashGoogleSubject('seed-google-subject-admin'),
+      firstName: 'Avery',
+      lastName: 'Administrator',
+      role: 'ADMIN',
     }),
-    prisma.user.upsert({
-      where: { email: 'jordan.lee@example.edu' },
-      update: { firstName: 'Jordan', lastName: 'Lee', role: 'ORGANIZER', isActive: true },
-      create: {
-        email: 'jordan.lee@example.edu',
-        googleSubject: 'seed-google-subject-jordan-lee',
-        firstName: 'Jordan',
-        lastName: 'Lee',
-        role: 'ORGANIZER',
-      },
+    upsertActiveUser('jordan.lee@example.edu', {
+      googleSubject: hashGoogleSubject('seed-google-subject-jordan-lee'),
+      firstName: 'Jordan',
+      lastName: 'Lee',
+      role: 'ORGANIZER',
     }),
-    prisma.user.upsert({
-      where: { email: 'maya.chen@example.edu' },
-      update: { firstName: 'Maya', lastName: 'Chen', role: 'STUDENT', isActive: true },
-      create: {
-        email: 'maya.chen@example.edu',
-        googleSubject: 'seed-google-subject-maya-chen',
-        firstName: 'Maya',
-        lastName: 'Chen',
-        role: 'STUDENT',
-      },
+    upsertActiveUser('maya.chen@example.edu', {
+      googleSubject: hashGoogleSubject('seed-google-subject-maya-chen'),
+      firstName: 'Maya',
+      lastName: 'Chen',
+      role: 'STUDENT',
     }),
-    prisma.user.upsert({
-      where: { email: 'noah.patel@example.edu' },
-      update: { firstName: 'Noah', lastName: 'Patel', role: 'STUDENT', isActive: true },
-      create: {
-        email: 'noah.patel@example.edu',
-        googleSubject: 'seed-google-subject-noah-patel',
-        firstName: 'Noah',
-        lastName: 'Patel',
-        role: 'STUDENT',
-      },
+    upsertActiveUser('noah.patel@example.edu', {
+      googleSubject: hashGoogleSubject('seed-google-subject-noah-patel'),
+      firstName: 'Noah',
+      lastName: 'Patel',
+      role: 'STUDENT',
     }),
   ]);
 
@@ -293,8 +296,29 @@ async function main(): Promise<void> {
   }
 }
 
+function safeSeedFailureMessage(error: unknown): string {
+  if (error instanceof Error && error.name === 'PrismaClientValidationError') {
+    const model =
+      error.message.match(
+        /\bprisma\.([A-Za-z][A-Za-z0-9_]*)\.(?:create|upsert|update|delete)\b/i,
+      )?.[1] ??
+      error.message.match(/\bmodel\s+[`'"]?([A-Z][A-Za-z0-9_]*)/i)?.[1] ??
+      'unknown';
+    const field =
+      error.message.match(
+        /\b(?:argument|unknown argument|unknown field|field)\s+[`'"]?([A-Za-z_][A-Za-z0-9_]*)/i,
+      )?.[1] ?? 'unknown';
+    return `Database seed validation failed (model=${model}, field=${field}).`;
+  }
+
+  const errorType =
+    error instanceof Error && /^[A-Za-z][A-Za-z0-9]*$/.test(error.name)
+      ? error.name
+      : 'UnknownError';
+  return `Database seed failed (${errorType}).`;
+}
+
 void main().catch((error: unknown) => {
-  const errorType = error instanceof Error ? error.name : 'UnknownError';
-  console.error(`Database seed failed (${errorType}).`);
+  console.error(safeSeedFailureMessage(error));
   process.exitCode = 1;
 });

@@ -530,6 +530,109 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/me/data-export': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Export the authenticated user's allowlisted personal data */
+    get: operations['exportMyData'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/me/privacy-consents': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get the caller's privacy notice and attendee-name sharing choices */
+    get: operations['getPrivacyConsents'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** Record privacy notice acceptance and attendee-name visibility consent */
+    patch: operations['updatePrivacyConsents'];
+    trace?: never;
+  };
+  '/me/account-deletion-request': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Request account deletion after recent Google authentication */
+    post: operations['requestOwnAccountDeletion'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/me': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Delete and anonymize the authenticated user's account */
+    delete: operations['deleteOwnAccount'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/users/{id}/account-deletion-requests': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Request deletion of a user who has requested account deletion */
+    post: operations['requestAdminAccountDeletion'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/admin/account-deletion-requests/{id}/approve': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Approve another administrator's account deletion request */
+    post: operations['approveAdminAccountDeletion'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/clubs/{clubId}/follow': {
     parameters: {
       query?: never;
@@ -1048,6 +1151,124 @@ export interface components {
     };
     RecommendationPreference: {
       personalized: boolean;
+    };
+    PrivacyConsents: {
+      privacyNoticeVersion: string | null;
+      shareAttendeeNameWithOrganizers: boolean;
+    };
+    UpdatePrivacyConsentsRequest: {
+      acceptPrivacyNotice: boolean;
+      shareAttendeeNameWithOrganizers: boolean;
+    };
+    DeleteOwnAccountRequest: {
+      /** @constant */
+      confirmation: 'DELETE';
+    };
+    AccountDeletionReasonRequest: {
+      reason: string;
+    };
+    AdminAccountDeletionRequest: {
+      /** Format: uuid */
+      id: string;
+      /** @constant */
+      status: 'PENDING';
+      /** Format: date-time */
+      expiresAt: string;
+    };
+    PersonalDataExport: {
+      /** Format: date-time */
+      exportedAt: string;
+      profile: {
+        /** Format: email */
+        email: string;
+        firstName: string;
+        lastName: string;
+        /** Format: uri */
+        avatarUrl: string | null;
+        /** @enum {string} */
+        role: 'STUDENT' | 'ORGANIZER' | 'ADMIN';
+        /** Format: date-time */
+        createdAt: string;
+      };
+      rsvps: {
+        /** @enum {string} */
+        status: 'GOING' | 'WAITLISTED' | 'CANCELLED' | 'CHECKED_IN';
+        waitlistPosition: number | null;
+        /** Format: date-time */
+        checkedInAt: string | null;
+        /** Format: date-time */
+        createdAt: string;
+        event: {
+          title: string;
+          /** Format: date-time */
+          startAt: string;
+          /** Format: date-time */
+          endAt: string;
+          clubName: string;
+          categoryName: string;
+        };
+        ticket: null | {
+          /** @enum {string} */
+          status: 'ISSUED' | 'USED' | 'REVOKED';
+          /** Format: date-time */
+          expiresAt: string;
+        };
+      }[];
+      notificationPreferences: {
+        channel: components['schemas']['NotificationChannel'];
+        type: components['schemas']['NotificationType'];
+        enabled: boolean;
+        /** Format: date-time */
+        updatedAt: string;
+      }[];
+      notificationConsents: {
+        channel: components['schemas']['NotificationChannel'];
+        type: components['schemas']['NotificationType'];
+        /** @enum {string} */
+        action: 'GRANTED' | 'OPTED_OUT';
+        source: string;
+        /** Format: date-time */
+        createdAt: string;
+      }[];
+      personalization: {
+        personalized: boolean;
+        /** Format: date-time */
+        updatedAt: string | null;
+        consents: {
+          /** @enum {string} */
+          action: 'GRANTED' | 'OPTED_OUT';
+          source: string;
+          /** Format: date-time */
+          createdAt: string;
+        }[];
+      };
+      privacyConsents: {
+        /** @enum {string} */
+        type: 'PRIVACY_NOTICE' | 'ATTENDEE_NAME_VISIBILITY';
+        /** @enum {string} */
+        action: 'GRANTED' | 'OPTED_OUT';
+        source: string;
+        noticeVersion: string | null;
+        /** Format: date-time */
+        createdAt: string;
+      }[];
+      pushSubscriptionCount: number;
+      reportsFiled: {
+        /** @enum {string} */
+        targetType: 'EVENT' | 'CLUB';
+        /** Format: uuid */
+        targetId: string;
+        reason: string;
+        note: string | null;
+        /** @enum {string} */
+        status: 'OPEN' | 'RESOLVED';
+        resolutionAction: string | null;
+        resolutionReason: string | null;
+        /** Format: date-time */
+        createdAt: string;
+        /** Format: date-time */
+        resolvedAt: string | null;
+      }[];
     };
     Session: {
       accessToken: string;
@@ -2513,6 +2734,187 @@ export interface operations {
           };
         };
       };
+    };
+  };
+  exportMyData: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The caller's personal data export, without tokens or hashes. */
+      200: {
+        headers: {
+          'Cache-Control'?: 'private, no-store';
+          'Content-Disposition'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PersonalDataExport'];
+        };
+      };
+      401: components['responses']['Error'];
+      403: components['responses']['Error'];
+      429: components['responses']['RateLimited'];
+    };
+  };
+  getPrivacyConsents: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current privacy choices. */
+      200: {
+        headers: {
+          'Cache-Control'?: 'private, no-store';
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PrivacyConsents'];
+        };
+      };
+    };
+  };
+  updatePrivacyConsents: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdatePrivacyConsentsRequest'];
+      };
+    };
+    responses: {
+      /** @description Updated privacy choices. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PrivacyConsents'];
+        };
+      };
+      429: components['responses']['RateLimited'];
+    };
+  };
+  requestOwnAccountDeletion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The request was recorded. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      403: components['responses']['Error'];
+      429: components['responses']['RateLimited'];
+    };
+  };
+  deleteOwnAccount: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DeleteOwnAccountRequest'];
+      };
+    };
+    responses: {
+      /** @description The account was deleted and the refresh cookie was cleared. */
+      204: {
+        headers: {
+          'Cache-Control'?: 'private, no-store';
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components['responses']['Error'];
+      403: components['responses']['Error'];
+      /** @description Deletion would remove the last administrator or sole club organizer. */
+      409: components['responses']['Error'];
+      429: components['responses']['RateLimited'];
+    };
+  };
+  requestAdminAccountDeletion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components['parameters']['UserId'];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AccountDeletionReasonRequest'];
+      };
+    };
+    responses: {
+      /** @description A second administrator's approval is required before expiry. */
+      201: {
+        headers: {
+          'Cache-Control'?: 'private, no-store';
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AdminAccountDeletionRequest'];
+        };
+      };
+      404: components['responses']['Error'];
+      429: components['responses']['RateLimited'];
+    };
+  };
+  approveAdminAccountDeletion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components['parameters']['AdminGrantRequestId'];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AccountDeletionReasonRequest'];
+      };
+    };
+    responses: {
+      /** @description The account deletion completed. */
+      200: {
+        headers: {
+          'Cache-Control'?: 'private, no-store';
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** @constant */
+            status: 'COMPLETED';
+          };
+        };
+      };
+      404: components['responses']['Error'];
+      409: components['responses']['Error'];
+      429: components['responses']['RateLimited'];
     };
   };
   followClub: {

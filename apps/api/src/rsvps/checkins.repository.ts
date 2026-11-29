@@ -8,6 +8,8 @@ import {
 import {
   CheckInMethod,
   EventStatus,
+  NotificationConsentAction,
+  PrivacyConsentType,
   RsvpStatus,
   TicketStatus,
   type Prisma,
@@ -192,20 +194,36 @@ export class CheckinsRepository {
         status: { in: [RsvpStatus.GOING, RsvpStatus.CHECKED_IN] },
         user: {
           is: {
-            OR: [
-              { firstName: { contains: query.q, mode: 'insensitive' } },
-              { lastName: { contains: query.q, mode: 'insensitive' } },
+            AND: [
               {
-                AND: [
-                  { firstName: { contains: query.q.split(/\s+/)[0], mode: 'insensitive' } },
+                OR: [
+                  { firstName: { contains: query.q, mode: 'insensitive' } },
+                  { lastName: { contains: query.q, mode: 'insensitive' } },
                   {
-                    lastName: {
-                      contains: query.q.split(/\s+/).slice(1).join(' '),
-                      mode: 'insensitive',
-                    },
+                    AND: [
+                      { firstName: { contains: query.q.split(/\s+/)[0], mode: 'insensitive' } },
+                      {
+                        lastName: {
+                          contains: query.q.split(/\s+/).slice(1).join(' '),
+                          mode: 'insensitive',
+                        },
+                      },
+                    ],
                   },
                 ],
               },
+              ...(actor.role === 'ADMIN'
+                ? []
+                : [
+                    {
+                      privacyConsents: {
+                        some: {
+                          type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY,
+                          action: NotificationConsentAction.GRANTED,
+                        },
+                      },
+                    },
+                  ]),
             ],
           },
         },
@@ -221,7 +239,18 @@ export class CheckinsRepository {
             id: true,
             status: true,
             checkedInAt: true,
-            user: { select: { firstName: true, lastName: true } },
+            user: {
+              select: {
+                firstName: true,
+                lastName: true,
+                privacyConsents: {
+                  where: { type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY },
+                  orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                  take: 1,
+                  select: { action: true },
+                },
+              },
+            },
           },
         }),
       ]);
@@ -237,7 +266,12 @@ export class CheckinsRepository {
       return {
         data: rsvps.map((rsvp) => ({
           rsvpId: rsvp.id,
-          displayName: `${rsvp.user.firstName} ${rsvp.user.lastName}`.trim(),
+          displayName:
+            actor.role === 'ADMIN' ||
+            rsvp.user?.privacyConsents[0]?.action === NotificationConsentAction.GRANTED
+              ? `${rsvp.user?.firstName ?? ''} ${rsvp.user?.lastName ?? ''}`.trim() ||
+                'Private attendee'
+              : 'Private attendee',
           status: rsvp.status,
           checkedInAt: rsvp.checkedInAt,
         })),

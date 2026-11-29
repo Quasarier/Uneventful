@@ -532,19 +532,21 @@ export class EventsRepository {
     } else if (statusChanged || previous.startAt.getTime() !== event.startAt.getTime()) {
       await this.cancelEventReminders(transaction, event.id);
       const goingRsvps = await transaction.rsvp.findMany({
-        where: { eventId: event.id, status: RsvpStatus.GOING },
+        where: { eventId: event.id, status: RsvpStatus.GOING, userId: { not: null } },
         select: { id: true, userId: true },
       });
       await enqueueNotifications(
         transaction,
         goingRsvps.flatMap((rsvp) =>
-          buildRsvpReminderNotifications({
-            userId: rsvp.userId,
-            eventId: event.id,
-            rsvpId: rsvp.id,
-            eventTitle: event.title,
-            startAt: event.startAt,
-          }),
+          rsvp.userId
+            ? buildRsvpReminderNotifications({
+                userId: rsvp.userId,
+                eventId: event.id,
+                rsvpId: rsvp.id,
+                eventTitle: event.title,
+                startAt: event.startAt,
+              })
+            : [],
         ),
       );
     }
@@ -583,18 +585,25 @@ export class EventsRepository {
     const rsvps = await transaction.rsvp.findMany({
       where: {
         eventId: event.id,
+        userId: { not: null },
         status: { in: [RsvpStatus.GOING, RsvpStatus.WAITLISTED, RsvpStatus.CHECKED_IN] },
       },
       select: { id: true, userId: true },
     });
-    const notifications = rsvps.map((rsvp) => ({
-      userId: rsvp.userId,
-      eventId: event.id,
-      type,
-      title,
-      body,
-      dedupeKey: `event:${event.id}:${type}:${rsvp.id}:${event.updatedAt.getTime()}`,
-    }));
+    const notifications = rsvps.flatMap((rsvp) =>
+      rsvp.userId
+        ? [
+            {
+              userId: rsvp.userId,
+              eventId: event.id,
+              type,
+              title,
+              body,
+              dedupeKey: `event:${event.id}:${type}:${rsvp.id}:${event.updatedAt.getTime()}`,
+            },
+          ]
+        : [],
+    );
     await enqueueNotifications(transaction, notifications);
   }
 

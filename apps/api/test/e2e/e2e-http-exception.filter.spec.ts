@@ -23,7 +23,14 @@ describe('E2eHttpExceptionFilter', () => {
     const filter = new E2eHttpExceptionFilter();
     const { host, response } = createHttpHost();
     const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-    const exception = Object.assign(new Error('alice@example.edu Bearer sensitive-token'), {
+    const sentinels = [
+      'alice@example.edu',
+      '=Hostile Display Name\r\n<script>alert(1)</script>',
+      'Bearer sensitive-token',
+      'ticket-secret-value',
+      'https://push.example.test/private-capability',
+    ];
+    const exception = Object.assign(new Error(sentinels.join(' ')), {
       name: 'PrismaClientKnownRequestError',
       code: 'P2022',
       meta: {
@@ -44,8 +51,11 @@ describe('E2eHttpExceptionFilter', () => {
     expect(loggedOutput).toContain('"errorCode":"P2022"');
     expect(loggedOutput).toContain('"model":"RefreshToken"');
     expect(loggedOutput).toContain('"column":"google_authenticated_at"');
-    expect(loggedOutput).not.toContain('alice@example.edu');
-    expect(loggedOutput).not.toContain('sensitive-token');
+    const responsePayload = JSON.stringify(response.json.mock.calls);
+    for (const sentinel of sentinels) {
+      expect(loggedOutput).not.toContain(sentinel);
+      expect(responsePayload).not.toContain(sentinel);
+    }
     output.mockRestore();
   });
 

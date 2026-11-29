@@ -65,6 +65,7 @@ jobs:
             E2E_S3_ACCESS_KEY: `e2e${randomBytes(12).toString('hex')}`,
             E2E_S3_SECRET_KEY: randomBytes(32).toString('hex'),
             E2E_TEST_AUTH_BYPASS_SECRET: randomBytes(32).toString('base64url'),
+            E2E_PUSH_SUBSCRIPTION_KEY_B64: randomBytes(32).toString('base64'),
           };
           fs.appendFileSync(
             process.env.GITHUB_ENV,
@@ -95,6 +96,8 @@ jobs:
       - name: Apply migrations and verify Prisma schema
         run: |
           pnpm --filter @uneventful/api db:deploy
+          pnpm --filter @uneventful/api privacy:encrypt-push-subscriptions --dry-run
+          pnpm --filter @uneventful/api privacy:encrypt-push-subscriptions
           pnpm --filter @uneventful/api exec prisma migrate diff \
             --from-migrations prisma/migrations \
             --to-schema prisma/schema.prisma \
@@ -103,6 +106,7 @@ jobs:
           DATABASE_URL: postgresql://uneventful_app:${{ env.E2E_APP_DB_PASSWORD }}@localhost:5432/uneventful_ci?schema=public
           MIGRATION_DATABASE_URL: postgresql://uneventful_migrator:${{ env.E2E_MIGRATOR_DB_PASSWORD }}@localhost:5432/uneventful_ci?schema=public
           SHADOW_DATABASE_URL: postgresql://uneventful_migrator:${{ env.E2E_MIGRATOR_DB_PASSWORD }}@localhost:5432/uneventful_ci_shadow?schema=public
+          PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: ${{ env.E2E_PUSH_SUBSCRIPTION_KEY_B64 }}
           NODE_ENV: test
 
       - name: Seed test data
@@ -195,7 +199,7 @@ jobs:
             );
             const testCount = count(report.suites);
             console.log(`Playwright test count: ${testCount}`);
-            const minimumTestCount = 36;
+            const minimumTestCount = 38;
             if (testCount < minimumTestCount) {
               console.error(`Playwright suite ran ${testCount} tests; minimum is ${minimumTestCount}.`);
               process.exit(1);
@@ -209,6 +213,7 @@ jobs:
           OBJECT_STORAGE_ENDPOINT: http://localhost:7070
           AWS_ACCESS_KEY_ID: ${{ env.E2E_S3_ACCESS_KEY }}
           AWS_SECRET_ACCESS_KEY: ${{ env.E2E_S3_SECRET_KEY }}
+          PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: ${{ env.E2E_PUSH_SUBSCRIPTION_KEY_B64 }}
           E2E_TEST_AUTH_BYPASS: '1'
           E2E_TEST_AUTH_BYPASS_SECRET: ${{ env.E2E_TEST_AUTH_BYPASS_SECRET }}
           NODE_ENV: test
@@ -223,6 +228,7 @@ jobs:
           OBJECT_STORAGE_ENDPOINT: http://localhost:7070
           AWS_ACCESS_KEY_ID: ${{ env.E2E_S3_ACCESS_KEY }}
           AWS_SECRET_ACCESS_KEY: ${{ env.E2E_S3_SECRET_KEY }}
+          PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: ${{ env.E2E_PUSH_SUBSCRIPTION_KEY_B64 }}
           E2E_TEST_AUTH_BYPASS: '1'
           E2E_TEST_AUTH_BYPASS_SECRET: ${{ env.E2E_TEST_AUTH_BYPASS_SECRET }}
           NODE_ENV: test
@@ -270,7 +276,7 @@ jobs:
           ' "$results"
 
           # Raise this threshold whenever integration tests are added.
-          minimum_test_count=118
+          minimum_test_count=134
           if (( test_count < minimum_test_count )); then
             echo "The API integration suite ran $test_count tests; minimum is $minimum_test_count." >&2
             exit 1
@@ -281,6 +287,7 @@ jobs:
           TEST_DATABASE_URL: postgresql://uneventful_app:${{ env.E2E_APP_DB_PASSWORD }}@localhost:5432/uneventful_ci?schema=public
           TEST_MIGRATION_DATABASE_URL: postgresql://uneventful_migrator:${{ env.E2E_MIGRATOR_DB_PASSWORD }}@localhost:5432/uneventful_ci?schema=public
           TEST_REDIS_URL: redis://localhost:6379
+          PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: ${{ env.E2E_PUSH_SUBSCRIPTION_KEY_B64 }}
 
       - name: Build
         run: pnpm build

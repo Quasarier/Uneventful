@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { AuthService } from '../../src/auth/auth.service';
+import { hashGoogleSubject } from '../../src/auth/google-subject-hash';
 import { Public } from '../../src/auth/auth.decorators';
 import { PrismaService } from '../../src/database/prisma.service';
 import type { Response } from 'express';
@@ -265,7 +266,7 @@ export class E2eTestSupportController implements OnModuleDestroy {
   ) {
     return {
       id,
-      googleSubject: `e2e-${fixtureId}-${suffix}`,
+      googleSubject: hashGoogleSubject(`e2e-${fixtureId}-${suffix}`),
       email: `e2e-${fixtureId}-${suffix}@example.edu`,
       firstName: suffix,
       lastName: 'E2E',

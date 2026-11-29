@@ -26,6 +26,13 @@ function isValidTimeZone(timeZone: string): boolean {
   }
 }
 
+export const pushSubscriptionEncryptionKeySchema = z
+  .string()
+  .regex(/^[A-Za-z0-9+/]{43}=$/)
+  .refine((value) => Buffer.from(value, 'base64').length === 32, {
+    message: 'Must encode exactly 32 bytes',
+  });
+
 const environmentSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']),
@@ -54,6 +61,15 @@ const environmentSchema = z
     ANALYTICS_EXPORTS_PER_HOUR: z.coerce.number().int().min(1).max(10).default(3),
     RECOMMENDATIONS_MIN_SUPPORT: z.coerce.number().int().min(2).max(100).default(5),
     ADMIN_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(30).default(10),
+    PRIVACY_EXPORTS_PER_DAY: z.coerce.number().int().min(1).max(10).default(3),
+    PRIVACY_ACTIONS_PER_HOUR: z.coerce.number().int().min(1).max(10).default(3),
+    PRIVACY_REAUTH_WINDOW_MINUTES: z.coerce.number().int().min(1).max(30).default(10),
+    RETENTION_REFRESH_TOKENS_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+    RETENTION_NOTIFICATION_ROWS_DAYS: z.coerce.number().int().min(1).max(730).default(90),
+    RETENTION_PUSH_SUBSCRIPTIONS_DAYS: z.coerce.number().int().min(30).max(730).default(365),
+    RETENTION_EVENT_DATA_DAYS: z.coerce.number().int().min(30).max(3_650).default(365),
+    RETENTION_RESOLVED_REPORTS_DAYS: z.coerce.number().int().min(30).max(3_650).default(365),
+    RETENTION_BATCH_SIZE: z.coerce.number().int().min(10).max(2_000).default(500),
     ADMIN_IP_ALLOWLIST: z.string().default('').refine(isValidAdminIpAllowlist, {
       message: 'Must be a comma-separated list of IP addresses or CIDR networks',
     }),
@@ -71,6 +87,7 @@ const environmentSchema = z
       .regex(/^[A-Za-z0-9_-]{40,50}$/)
       .optional(),
     WEB_PUSH_VAPID_SUBJECT: z.string().min(1).max(255).optional(),
+    PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: pushSubscriptionEncryptionKeySchema.optional(),
     NOTIFICATION_PER_USER_PER_HOUR: z.coerce.number().int().min(1).max(100).default(20),
     NOTIFICATION_GLOBAL_PER_DAY: z.coerce.number().int().min(1).max(100_000).default(10_000),
     NOTIFICATION_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(120).default(30),
@@ -253,6 +270,13 @@ const environmentSchema = z
         code: 'custom',
         path: ['NOTIFICATION_UNSUBSCRIBE_SECRET'],
         message: 'Production requires a separate unsubscribe signing key',
+      });
+    }
+    if (!environment.PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64) {
+      context.addIssue({
+        code: 'custom',
+        path: ['PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64'],
+        message: 'Production requires a dedicated push-subscription encryption key',
       });
     }
     if (!hasVapidPublicKey || !hasVapidPrivateKey || !hasVapidSubject) {

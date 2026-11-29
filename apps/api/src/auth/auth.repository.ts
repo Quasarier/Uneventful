@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { Prisma, type User } from '../../generated/prisma/client';
 import { PrismaService } from '../database/prisma.service';
+import { hashGoogleSubject } from './google-subject-hash';
 
 const authUserSelect = {
   id: true,
@@ -60,15 +61,15 @@ export class AuthRepository {
   constructor(private readonly prisma: PrismaService) {}
 
   findUserByGoogleSubject(googleSubject: string): Promise<AuthUser | null> {
-    return this.prisma.user.findUnique({
-      where: { googleSubject },
+    return this.prisma.user.findFirst({
+      where: { googleSubject: hashGoogleSubject(googleSubject), deletedAt: null },
       select: authUserSelect,
     });
   }
 
   findUserByEmail(email: string): Promise<AuthUser | null> {
-    return this.prisma.user.findUnique({
-      where: { email },
+    return this.prisma.user.findFirst({
+      where: { email, deletedAt: null },
       select: authUserSelect,
     });
   }
@@ -81,7 +82,7 @@ export class AuthRepository {
     avatarUrl: string | null;
   }): Promise<AuthUser> {
     return this.prisma.user.create({
-      data: input,
+      data: { ...input, googleSubject: hashGoogleSubject(input.googleSubject) },
       select: authUserSelect,
     });
   }
@@ -217,23 +218,24 @@ export class AuthRepository {
     lastName: string;
     avatarUrl: string | null;
   }): Promise<AuthUser> {
-    const existingSubject = await this.findUserByGoogleSubject(input.googleSubject);
+    const hashedInput = { ...input, googleSubject: hashGoogleSubject(input.googleSubject) };
+    const existingSubject = await this.findUserByGoogleSubject(hashedInput.googleSubject);
     if (existingSubject) {
       this.assertAccountUsable(existingSubject);
-      return this.updateGoogleUser(existingSubject.id, input);
+      return this.updateGoogleUser(existingSubject.id, hashedInput);
     }
 
-    const existingEmail = await this.findUserByEmail(input.email);
+    const existingEmail = await this.findUserByEmail(hashedInput.email);
     if (existingEmail) {
       throw new ConflictException('This Google account cannot be linked.');
     }
 
     try {
-      return await this.createGoogleUser(input);
+      return await this.createGoogleUser(hashedInput);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        const concurrentUser = await this.findUserByGoogleSubject(input.googleSubject);
-        if (concurrentUser && concurrentUser.email === input.email) {
+        const concurrentUser = await this.findUserByGoogleSubject(hashedInput.googleSubject);
+        if (concurrentUser && concurrentUser.email === hashedInput.email) {
           this.assertAccountUsable(concurrentUser);
           return this.updateGoogleUser(concurrentUser.id, input);
         }

@@ -17,7 +17,15 @@ interface AuthPopupMessage {
 
 type LoginState = 'signed-out' | 'waiting' | 'loading' | 'signed-in' | 'error';
 
-export function GoogleLogin() {
+interface GoogleLoginProps {
+  buttonLabel?: string;
+  onAuthenticated?: () => void;
+}
+
+export function GoogleLogin({
+  buttonLabel = 'Continue with Google',
+  onAuthenticated,
+}: GoogleLoginProps) {
   const { acceptSession } = useAuth();
   const popupRef = useRef<WindowProxy | null>(null);
   const messageHandledRef = useRef(false);
@@ -51,12 +59,13 @@ export function GoogleLogin() {
         const newSession = await fetchSession();
         setSession(newSession);
         acceptSession(newSession);
+        onAuthenticated?.();
         setState('signed-in');
       } catch {
         setState('error');
       }
     },
-    [acceptSession],
+    [acceptSession, onAuthenticated],
   );
 
   useEffect(() => {
@@ -92,7 +101,7 @@ export function GoogleLogin() {
         onClick={startLogin}
         type="button"
       >
-        Continue with Google
+        {buttonLabel}
       </button>
       <p aria-live="polite" className="mt-3 min-h-5 text-sm text-ink/70" role="status">
         {state === 'signed-out' && 'Not signed in.'}

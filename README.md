@@ -162,6 +162,49 @@ The club directory is derived from public event data, so it lists clubs with dis
 
 The web app requires `NEXT_PUBLIC_WEB_ORIGIN` and `NEXT_PUBLIC_API_BASE_URL` to match the configured deployment origins. In local development, set them to `http://localhost:3000` and `http://localhost:3001/api/v1`, respectively; OAuth refresh cookies remain Secure and should be tested in a browser context that can use those cookie settings.
 
+## Privacy, exports, and retention
+
+The static, accessible privacy notice is available at `/privacy` (version
+1.0); account controls are in profile settings. `GET /api/v1/me/data-export`
+returns only the caller's allowlisted JSON data, and `DELETE /api/v1/me`
+requires a fresh Google sign-in and explicit confirmation. Both are tightly
+rate-limited, audited, and `private, no-store`. Organizer visibility of
+attendee display names is separately consented; administrators can access
+university emails, while organizers never receive attendee emails.
+
+The complete table/field inventory, purpose and legal-basis assumptions,
+readers, retention periods, encryption requirements, backup handling, and
+deletion limitations are documented in
+[docs/data-inventory.md](./docs/data-inventory.md). Defaults are validated
+and configurable: refresh tokens 30 days after expiry or revocation; terminal
+notification rows 90 days; expired push subscriptions 365 days;
+attendance/tickets and resolved reports 365 days. The hourly BullMQ retention
+worker deletes in bounded batches and writes an audit count entry. Attendance
+linked to a deleted account is retained only with a null user foreign key and
+a rotated ticket hash so aggregate reporting remains possible; old tickets and
+check-ins are then removed by the retention worker.
+
+Google subjects, refresh tokens, and ticket identifiers are stored as
+one-way hashes. Push subscription endpoints and key material are encrypted
+with AES-256-GCM using a dedicated 32-byte
+`PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64`; endpoints are looked up by their
+SHA-256 digest. Configure that key in the deployment secret manager and keep
+an encrypted recovery copy. For an existing installation, stop old API
+workers, apply migrations, run
+`corepack pnpm --filter @uneventful/api privacy:encrypt-push-subscriptions`
+with `DATABASE_URL` and the encryption key, then start the new API version.
+The command is idempotent and reports counts only. Without the key, existing
+encrypted push subscriptions cannot be delivered.
+
+Production deployment must enforce TLS with certificate verification for
+PostgreSQL and Redis, HTTPS for object storage, encrypted database volumes,
+and encrypted backups/snapshots. Deletion in the live database is immediate,
+but backups may retain old data until their configured expiry; before restoring
+a backup to user access, replay deletion tombstones and retention policies.
+Self-service exports are streamed and are not persisted on the server. Audit
+rows are append-only and retain stable pseudonymous user UUIDs; account
+deletion anonymizes the user row rather than rewriting the audit log.
+
 ## Organizer analytics and recommendations
 
 Organizers with active membership in an event's club and administrators can
@@ -278,7 +321,7 @@ corepack pnpm --filter @uneventful/api db:seed
 
 `db:migrate` creates or applies a development migration. Production deploys should run `corepack pnpm --filter @uneventful/api db:deploy`; do not run `migrate dev` in production. The seed command exits with an error when `NODE_ENV=production` and is otherwise restricted to `development` and `test`. It creates repeatable example users and campus event data, but intentionally does not create tickets, check-ins, audit records, or refresh tokens.
 
-Venue bookings use a PostgreSQL GiST exclusion constraint with half-open time ranges, so adjacent reservations are allowed while overlapping approved reservations for one venue are rejected. The migration enables `btree_gist`; the database migration role must be allowed to create that extension. CHECK constraints also reject non-positive capacities and invalid event/booking time ranges. Unique names and slugs on soft-deletable clubs, categories, venues, events, and notification dedupe keys are enforced only while a row is active. These partial unique indexes are migration-managed because Prisma does not represent their predicates; preserve them in future SQL migrations and query active rows with `deletedAt: null`. User email and Google subject remain globally unique to prevent reassignment of an account identity after soft deletion.
+Venue bookings use a PostgreSQL GiST exclusion constraint with half-open time ranges, so adjacent reservations are allowed while overlapping approved reservations for one venue are rejected. The migration enables `btree_gist`; the database migration role must be allowed to create that extension. CHECK constraints also reject non-positive capacities and invalid event/booking time ranges. Unique names and slugs on soft-deletable clubs, categories, venues, events, and notification dedupe keys are enforced only while a row is active. User email and Google subject are also unique only for active accounts so a deleted user can re-register; Google subjects are stored as SHA-256 digests. These partial unique indexes are migration-managed because Prisma does not represent their predicates; preserve them in future SQL migrations and query active rows with `deletedAt: null`.
 
 Venue creation, changes, and retirement are administrator-only; authenticated students and organizers can read active venue summaries. Event writes accept an optional venue and expected attendance. Booking writes lock the venue row and check the full time range, buffer, capacity, availability, and active state inside the same transaction as the event change. The GiST constraint remains the database backstop for overlapping approved bookings. Booking changes and venue changes are audited; conflict responses contain only conflicting slot times and up to three safe alternatives.
 

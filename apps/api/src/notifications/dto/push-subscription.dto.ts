@@ -1,10 +1,14 @@
 import { Type } from 'class-transformer';
 import {
   IsObject,
+  IsInt,
+  IsOptional,
   IsString,
   IsUrl,
   Matches,
   MaxLength,
+  Max,
+  Min,
   MinLength,
   ValidateNested,
 } from 'class-validator';
@@ -33,6 +37,12 @@ export class PushSubscriptionDto {
   @ValidateNested()
   @Type(() => PushSubscriptionKeysDto)
   keys!: PushSubscriptionKeysDto;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(8_640_000_000_000_000)
+  expirationTime?: number | null;
 }
 
 export class DeletePushSubscriptionDto {

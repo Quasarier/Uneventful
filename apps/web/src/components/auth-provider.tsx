@@ -35,7 +35,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 const AUTH_CHANNEL_NAME = 'uneventful-auth';
 
-async function clearApplicationCaches(): Promise<void> {
+export async function clearApplicationCaches(): Promise<void> {
   if (typeof window === 'undefined') {
     return;
   }

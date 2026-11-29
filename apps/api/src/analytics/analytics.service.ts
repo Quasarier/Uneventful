@@ -9,6 +9,7 @@ import {
   ClubVerificationStatus,
   EventStatus,
   NotificationConsentAction,
+  PrivacyConsentType,
   RsvpStatus,
 } from '../../generated/prisma/client';
 import type { AuthPrincipal } from '../auth/auth.types';
@@ -379,7 +380,18 @@ export class AnalyticsService {
       select: {
         status: true,
         checkedInAt: true,
-        user: { select: { firstName: true, lastName: true } },
+        user: {
+          select: {
+            firstName: true,
+            lastName: true,
+            privacyConsents: {
+              where: { type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              take: 1,
+              select: { action: true },
+            },
+          },
+        },
       },
     });
     await this.prisma.auditLog.create({
@@ -396,9 +408,12 @@ export class AnalyticsService {
       yield header;
       for (const attendee of attendees) {
         yield csvRow([
-          [attendee.user.firstName, attendee.user.lastName]
-            .filter((part) => part.length > 0)
-            .join(' '),
+          actor.role === 'ADMIN' ||
+          attendee.user?.privacyConsents[0]?.action === NotificationConsentAction.GRANTED
+            ? [attendee.user?.firstName, attendee.user?.lastName]
+                .filter((part): part is string => Boolean(part))
+                .join(' ') || 'Private attendee'
+            : 'Private attendee',
           attendee.status,
           attendee.checkedInAt?.toISOString() ?? '',
         ]);

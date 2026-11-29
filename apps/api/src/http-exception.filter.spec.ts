@@ -51,6 +51,35 @@ describe('HttpExceptionFilter', () => {
     });
   });
 
+  it('does not log or return personal data from an unhandled server error', () => {
+    const filter = new HttpExceptionFilter();
+    const { host, response } = createHttpHost('/api/v1/me/data-export');
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      filter.catch(
+        new Error(
+          'student@example.edu: Maya Chen\r\nAuthorization: Bearer secret-ticket-value <script>alert(1)</script>',
+        ),
+        host as never,
+      );
+
+      expect(response.status).toHaveBeenCalledWith(500);
+      expect(response.json).toHaveBeenCalledWith({
+        statusCode: 500,
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Internal server error',
+        path: '/api/v1/me/data-export',
+      });
+      expect(logError).not.toHaveBeenCalled();
+      expect(logWarn).not.toHaveBeenCalled();
+    } finally {
+      logError.mockRestore();
+      logWarn.mockRestore();
+    }
+  });
+
   it('normalizes oversized-body parser errors to 413 without exposing parser details', () => {
     const filter = new HttpExceptionFilter();
     const { host, response } = createHttpHost('/api/v1/events');

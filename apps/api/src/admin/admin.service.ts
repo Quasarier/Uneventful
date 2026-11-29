@@ -18,6 +18,7 @@ import {
   RsvpStatus,
   UserRole,
 } from '../../generated/prisma/client';
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { AuthPrincipal } from '../auth/auth.types';
 import { AuthRateLimitService } from '../auth/auth-rate-limit.service';
@@ -63,6 +64,10 @@ function safeIpAddress(value: string): string | null {
 
 function reportOpenKey(reporterId: string, targetType: ModerationTargetType, targetId: string) {
   return `${reporterId}:${targetType}:${targetId}`;
+}
+
+function pseudonymousUserReference(userId: string): string {
+  return `user_${createHash('sha256').update(userId).digest('hex')}`;
 }
 
 @Injectable()
@@ -199,7 +204,7 @@ export class AdminService {
         afterValues: { status: EventStatus.APPROVED, approvedById: actor.id },
       });
       const going = await transaction.rsvp.findMany({
-        where: { eventId, status: RsvpStatus.GOING },
+        where: { eventId, status: RsvpStatus.GOING, userId: { not: null } },
         select: { id: true, userId: true },
       });
       await enqueueNotifications(transaction, [
@@ -212,13 +217,15 @@ export class AdminService {
           dedupeKey: `event-approved:${eventId}:${updated.updatedAt.getTime()}`,
         },
         ...going.flatMap((rsvp) =>
-          buildRsvpReminderNotifications({
-            userId: rsvp.userId,
-            eventId,
-            rsvpId: rsvp.id,
-            eventTitle: current.title,
-            startAt: current.startAt,
-          }),
+          rsvp.userId
+            ? buildRsvpReminderNotifications({
+                userId: rsvp.userId,
+                eventId,
+                rsvpId: rsvp.id,
+                eventTitle: current.title,
+                startAt: current.startAt,
+              })
+            : [],
         ),
       ]);
       return updated;
@@ -1343,10 +1350,14 @@ export class AdminService {
       const hasMore = rows.length > query.limit;
       const data = rows.slice(0, query.limit).map((row) => ({
         id: row.id,
-        actorId: row.actorId,
+        actorRef: row.actorId ? pseudonymousUserReference(row.actorId) : null,
         action: row.action,
         entityType: row.entityType,
-        entityId: row.entityId,
+        entityId: row.entityType === 'User' ? null : row.entityId,
+        entityRef:
+          row.entityType === 'User' && row.entityId
+            ? pseudonymousUserReference(row.entityId)
+            : null,
         reason: row.reason,
         beforeValues: row.beforeValues,
         afterValues: row.afterValues,
@@ -1461,13 +1472,17 @@ export class AdminService {
     const recipients = await transaction.rsvp.findMany({
       where: {
         eventId: event.id,
+        userId: { not: null },
         status: {
           in: [RsvpStatus.GOING, RsvpStatus.WAITLISTED, RsvpStatus.CHECKED_IN],
         },
       },
       select: { userId: true },
     });
-    const recipientIds = new Set([event.createdById, ...recipients.map(({ userId }) => userId)]);
+    const recipientIds = new Set([
+      event.createdById,
+      ...recipients.flatMap(({ userId }) => (userId ? [userId] : [])),
+    ]);
     await enqueueNotifications(
       transaction,
       [...recipientIds].map((userId) => ({
@@ -1547,13 +1562,17 @@ export class AdminService {
       const rsvps = await transaction.rsvp.findMany({
         where: {
           eventId: event.id,
+          userId: { not: null },
           status: {
             in: [RsvpStatus.GOING, RsvpStatus.WAITLISTED, RsvpStatus.CHECKED_IN],
           },
         },
         select: { userId: true },
       });
-      const recipients = new Set([event.createdById, ...rsvps.map(({ userId }) => userId)]);
+      const recipients = new Set([
+        event.createdById,
+        ...rsvps.flatMap(({ userId }) => (userId ? [userId] : [])),
+      ]);
       await enqueueNotifications(
         transaction,
         [...recipients].map((userId) => ({

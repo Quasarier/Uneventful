@@ -101,8 +101,9 @@ export class AuthService implements OnModuleInit {
   }
 
   async completeGoogleLogin(identity: GoogleIdentity): Promise<AuthSession> {
-    const user = await this.repository.createOrUpdateGoogleUser(identity);
-    return this.createSession(user);
+    const { googleAuthenticatedAt, ...userIdentity } = identity;
+    const user = await this.repository.createOrUpdateGoogleUser(userIdentity);
+    return this.createSession(user, googleAuthenticatedAt ?? new Date());
   }
 
   async refresh(rawRefreshToken: string | undefined): Promise<AuthSession> {
@@ -284,7 +285,10 @@ export class AuthService implements OnModuleInit {
     return this.config.get('REFRESH_TOKEN_TTL_DAYS', { infer: true }) * 86_400_000;
   }
 
-  private async createSession(user: AuthUser): Promise<AuthSession> {
+  private async createSession(
+    user: AuthUser,
+    googleAuthenticatedAt = new Date(),
+  ): Promise<AuthSession> {
     const refreshToken = this.newRefreshToken();
     const now = new Date();
     const familyId = randomUUID();
@@ -295,7 +299,7 @@ export class AuthService implements OnModuleInit {
       tokenHash: this.hashRefreshToken(refreshToken),
       expiresAt: this.getRefreshExpiry(now),
       tokenVersion: user.tokenVersion,
-      googleAuthenticatedAt: new Date(),
+      googleAuthenticatedAt,
     });
 
     return this.createSessionTokens(user, refreshToken, familyId);

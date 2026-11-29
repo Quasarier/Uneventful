@@ -20,6 +20,7 @@ import {
   PushEndpointResolutionError,
   type PushHostLookup,
 } from './push-endpoint';
+import { PushSubscriptionCryptoService } from './push-subscription-crypto';
 
 export const PUSH_HOST_LOOKUP = Symbol('PUSH_HOST_LOOKUP');
 
@@ -32,6 +33,7 @@ export interface NotificationPreferenceChange {
 export interface PushSubscriptionInput {
   endpoint: string;
   keys: { p256dh: string; auth: string };
+  expirationTime?: number | null;
 }
 
 @Injectable()
@@ -41,6 +43,7 @@ export class NotificationsService {
     private readonly config: ConfigService<Environment, true>,
     @Inject(PUSH_HOST_LOOKUP)
     private readonly hostLookup: PushHostLookup,
+    private readonly subscriptionCrypto: PushSubscriptionCryptoService,
   ) {}
 
   async getPreferences(userId: string) {
@@ -161,8 +164,9 @@ export class NotificationsService {
         WHERE "id" = ${principal.id}::uuid AND "is_active" = TRUE AND "deleted_at" IS NULL
         FOR UPDATE
       `;
+      const endpointHash = this.subscriptionCrypto.hashEndpoint(input.endpoint);
       const existing = await transaction.pushSubscription.findUnique({
-        where: { endpoint: input.endpoint },
+        where: { endpointHash },
         select: { id: true, userId: true },
       });
       if (existing && existing.userId !== principal.id) {
@@ -176,14 +180,21 @@ export class NotificationsService {
       }
 
       await transaction.pushSubscription.upsert({
-        where: { endpoint: input.endpoint },
+        where: { endpointHash },
         create: {
           userId: principal.id,
-          endpoint: input.endpoint,
-          p256dh: input.keys.p256dh,
-          auth: input.keys.auth,
+          endpointHash,
+          endpoint: this.subscriptionCrypto.encrypt(input.endpoint),
+          p256dh: this.subscriptionCrypto.encrypt(input.keys.p256dh),
+          auth: this.subscriptionCrypto.encrypt(input.keys.auth),
+          expiresAt: input.expirationTime == null ? null : new Date(input.expirationTime),
         },
-        update: { p256dh: input.keys.p256dh, auth: input.keys.auth },
+        update: {
+          endpoint: this.subscriptionCrypto.encrypt(input.endpoint),
+          p256dh: this.subscriptionCrypto.encrypt(input.keys.p256dh),
+          auth: this.subscriptionCrypto.encrypt(input.keys.auth),
+          expiresAt: input.expirationTime == null ? null : new Date(input.expirationTime),
+        },
       });
       await transaction.auditLog.create({
         data: {
@@ -199,7 +210,10 @@ export class NotificationsService {
   async removePushSubscription(principal: AuthPrincipal, endpoint: string): Promise<void> {
     await this.prisma.$transaction(async (transaction) => {
       const removed = await transaction.pushSubscription.deleteMany({
-        where: { userId: principal.id, endpoint },
+        where: {
+          userId: principal.id,
+          endpointHash: this.subscriptionCrypto.hashEndpoint(endpoint),
+        },
       });
       if (removed.count > 0) {
         await transaction.auditLog.create({
