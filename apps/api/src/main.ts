@@ -7,7 +7,7 @@ import helmet from 'helmet';
 import type { Environment } from './config/environment';
 import { assertE2eAuthBypassNotEnabledInProduction } from './config/e2e-auth-bypass.guard';
 import { HttpExceptionFilter } from './http-exception.filter';
-import { createCorsOptions, helmetOptions } from './http-security';
+import { createCorsOptions, disableExpressPoweredBy, helmetOptions } from './http-security';
 import { configureRequestBodyLimits } from './request-body-limits';
 import { RealtimeIoAdapter } from './realtime/realtime-io.adapter';
 
@@ -27,6 +27,7 @@ async function bootstrap(): Promise<void> {
     .set('trust proxy', config.get('TRUST_PROXY_HOPS', { infer: true }));
   configureRequestBodyLimits(app);
   app.setGlobalPrefix('api/v1');
+  disableExpressPoweredBy(app.getHttpAdapter().getInstance());
   app.use(helmet(helmetOptions));
   app.enableCors(createCorsOptions(config.get('WEB_ORIGIN', { infer: true })));
   app.useGlobalPipes(
