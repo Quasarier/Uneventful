@@ -61,6 +61,50 @@ test('profile page has no WCAG A/AA accessibility violations', async ({ page }) 
   expect(results.violations).toEqual([]);
 });
 
+test('privacy notice has no WCAG A/AA violations and keeps nonce CSP', async ({ page }) => {
+  const response = await page.goto('/privacy');
+  await expect(page.getByRole('heading', { name: 'Your data on campus' })).toBeVisible();
+  const policy = response?.headers()['content-security-policy'];
+  expect(policy).toContain("script-src 'self' 'nonce-");
+  expect(policy).not.toContain("'unsafe-inline'");
+  const results = await new AxeBuilder({ page }).withTags(accessibilityTags).analyze();
+  expect(results.violations).toEqual([]);
+});
+
+test('privacy controls require Google re-auth and confirm export and account deletion', async ({
+  page,
+}) => {
+  await mockStudentApi(page);
+  const webOrigin = process.env.NEXT_PUBLIC_WEB_ORIGIN ?? 'http://localhost:3000';
+  await page.context().route('**/api/v1/auth/google', async (route) => {
+    await route.fulfill({
+      status: 303,
+      headers: { location: `${webOrigin}/auth/popup?status=success` },
+    });
+  });
+
+  await page.goto('/profile');
+  const exportButton = page.getByRole('button', { name: 'Download my data' });
+  await expect(exportButton).toBeDisabled();
+  await page.getByRole('button', { name: 'Re-authenticate with Google' }).click();
+  await expect(
+    page.getByText(
+      'Google sign-in confirmed. You can export or delete your data for the next 10 minutes.',
+    ),
+  ).toBeVisible();
+  await expect(exportButton).toBeEnabled();
+
+  const downloadPromise = page.waitForEvent('download');
+  await exportButton.click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('campuspulse-data-export.json');
+
+  await page.getByRole('button', { name: 'Delete my account' }).click();
+  await page.getByLabel('Confirmation').fill('DELETE');
+  await page.getByRole('button', { name: 'Permanently delete account' }).click();
+  await expect(page).toHaveURL('/');
+});
+
 test('event analytics page has aggregate data and no WCAG A/AA accessibility violations', async ({
   page,
 }) => {
@@ -89,7 +133,7 @@ test('recommendation preference opt-out is saved from profile settings', async (
   });
   await expect(preference).toBeChecked();
   await preference.click();
-  await expect(page.getByRole('status')).toContainText('Your preference has been saved.');
+  await expect(page.getByText('Your preference has been saved.', { exact: true })).toBeVisible();
   await expect(preference).not.toBeChecked();
 });
 

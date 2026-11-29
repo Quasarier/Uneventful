@@ -12,8 +12,15 @@ import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { importPKCS8, SignJWT } from 'jose';
 import { io, type Socket as ClientSocket } from 'socket.io-client';
-import { EventStatus, RsvpStatus, TicketStatus } from '../generated/prisma/client';
+import {
+  EventStatus,
+  NotificationConsentAction,
+  PrivacyConsentType,
+  RsvpStatus,
+  TicketStatus,
+} from '../generated/prisma/client';
 import { AuthRepository } from '../src/auth/auth.repository';
+import { hashGoogleSubject } from '../src/auth/google-subject-hash';
 import { AuthRateLimitService } from '../src/auth/auth-rate-limit.service';
 import { AuthController } from '../src/auth/auth.controller';
 import type { AuthPrincipal } from '../src/auth/auth.types';
@@ -50,6 +57,7 @@ import { AnalyticsCacheService } from '../src/analytics/analytics-cache.service'
 import { AnalyticsController } from '../src/analytics/analytics.controller';
 import { AnalyticsService } from '../src/analytics/analytics.service';
 import { AdminService } from '../src/admin/admin.service';
+import { PrivacyService } from '../src/privacy/privacy.service';
 import { VenueBookingsRepository } from '../src/venues/venue-bookings.repository';
 import { VenueBookingsService } from '../src/venues/venue-bookings.service';
 
@@ -65,6 +73,36 @@ interface TicketKeyConfiguration {
   currentKeyId: string;
   previous?: typeof ticketSigningKeys;
   previousKeyId?: string;
+}
+
+async function grantAttendeeNameVisibility(userIds: readonly string[]): Promise<void> {
+  if (userIds.length === 0) return;
+  await appPrisma.privacyConsent.createMany({
+    data: userIds.map((userId) => ({
+      userId,
+      type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY,
+      action: NotificationConsentAction.GRANTED,
+      source: 'integration-test',
+    })),
+  });
+  const consentedUsers = await appPrisma.user.findMany({
+    where: { id: { in: [...userIds] } },
+    select: {
+      id: true,
+      privacyConsents: {
+        where: { type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 1,
+        select: { action: true },
+      },
+    },
+  });
+  if (
+    consentedUsers.length !== userIds.length ||
+    consentedUsers.some(({ privacyConsents }) => privacyConsents[0]?.action !== 'GRANTED')
+  ) {
+    throw new Error('Attendee-name consent fixture was not persisted.');
+  }
 }
 
 if (!appDatabaseUrl || !migrationDatabaseUrl || !redisUrl) {
@@ -275,6 +313,17 @@ const authStub = {
       throw new UnauthorizedException('Unknown RSVP integration-test bearer token.');
     }
     return principal;
+  },
+  authenticateAccessTokenSession: async (token: string) => {
+    const principal = principals.get(token);
+    if (!principal) {
+      throw new UnauthorizedException('Unknown RSVP integration-test bearer token.');
+    }
+    return {
+      principal,
+      familyId: token,
+      expiresAt: Date.now() + 15 * 60_000,
+    };
   },
   getProfile: async (userId: string) => {
     const user = await activePrisma.user.findUnique({
@@ -527,7 +576,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
       data: {
         id: adminId,
         email: `${adminId}@example.edu`,
-        googleSubject: adminId,
+        googleSubject: hashGoogleSubject(adminId),
         firstName: 'RSVP',
         lastName: 'Admin',
         role: 'ADMIN',
@@ -537,7 +586,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
       data: {
         id: otherOrganizerId,
         email: `${otherOrganizerId}@example.edu`,
-        googleSubject: otherOrganizerId,
+        googleSubject: hashGoogleSubject(otherOrganizerId),
         firstName: 'Other',
         lastName: 'Organizer',
         role: 'ORGANIZER',
@@ -547,7 +596,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
       data: {
         id: organizerId,
         email: `${organizerId}@example.edu`,
-        googleSubject: organizerId,
+        googleSubject: hashGoogleSubject(organizerId),
         firstName: 'RSVP',
         lastName: 'Organizer',
         role: 'ORGANIZER',
@@ -557,7 +606,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
       data: studentIds.map((id, index) => ({
         id,
         email: `${id}@example.edu`,
-        googleSubject: id,
+        googleSubject: hashGoogleSubject(id),
         firstName: `Student${index}`,
         lastName: 'Integration',
         role: 'STUDENT',
@@ -651,6 +700,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
       await migrationPrisma.recommendationConsent.deleteMany({
         where: { userId: { in: userIds } },
       });
+      await migrationPrisma.privacyConsent.deleteMany({ where: { userId: { in: userIds } } });
       await migrationPrisma.recommendationPreference.deleteMany({
         where: { userId: { in: userIds } },
       });
@@ -1009,6 +1059,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
         data: { slug: '../../Campus: Events\r\n' },
       }),
     ]);
+    await grantAttendeeNameVisibility(hostileNames.map((_name, index) => studentId(index)));
     const storedNames = await Promise.all(
       hostileNames.map((_name, index) =>
         appPrisma.user.findUniqueOrThrow({
@@ -1058,7 +1109,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
       data: additionalUserIds.map((id) => ({
         id,
         email: `${id}@example.edu`,
-        googleSubject: id,
+        googleSubject: hashGoogleSubject(id),
         firstName: 'Export',
         lastName: 'Fixture',
         role: 'STUDENT',
@@ -1411,7 +1462,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
     );
     const bodies = await Promise.all(responses.map((response) => response.json()));
 
-    expect(responses.every((response) => response.status === 201)).toBe(true);
+    expect(responses.map((response) => response.status)).toEqual(Array(50).fill(201));
     expect(bodies.filter((body) => body.status === 'VALID')).toHaveLength(1);
     expect(bodies.filter((body) => body.status === 'ALREADY_USED')).toHaveLength(49);
     expect(
@@ -1539,6 +1590,43 @@ describe('RSVP PostgreSQL concurrency integration', () => {
     expect(rejoiningSocket.connected).toBe(false);
   }, 12_000);
 
+  it('immediately revokes tokens and disconnects a live socket on account deletion', async () => {
+    if (!realAuthRealtimeApp) throw new Error('The real-auth integration server did not start.');
+    const auth = realAuthRealtimeApp.get(AuthService);
+    const config = configFor(appDatabaseUrl!);
+    const session = await auth.completeGoogleLogin({
+      googleSubject: `privacy-delete-socket-${randomUUID()}`,
+      email: `privacy-delete-socket-${randomUUID()}@example.edu`,
+      firstName: 'Privacy',
+      lastName: 'Socket',
+      avatarUrl: null,
+    });
+    const authenticatedSession = await auth.authenticateAccessTokenSession(session.accessToken);
+    const privacy = new PrivacyService(appPrisma, config, rateLimitService, analyticsCache);
+    const socket = connectToRealAuthRealtime(session.accessToken);
+    await waitForSocketConnect(socket);
+
+    const startedAt = performance.now();
+    const disconnected = waitForSocketEvent(socket, 'disconnect', 3_000).then((reason) => ({
+      delayMs: performance.now() - startedAt,
+      reason,
+    }));
+    await privacy.deleteOwnAccount(
+      authenticatedSession.principal,
+      authenticatedSession,
+      '127.0.0.1',
+    );
+    const disconnectResult = await disconnected;
+    expect(disconnectResult.reason).toBe('io server disconnect');
+    expect(disconnectResult.delayMs).toBeLessThan(3_000);
+    await expect(auth.authenticateAccessTokenSession(session.accessToken)).rejects.toThrow();
+    await expect(auth.refresh(session.refreshToken)).rejects.toThrow();
+    expect(socket.connected).toBe(false);
+    process.stdout.write(
+      `Account deletion disconnected the dashboard socket in ${disconnectResult.delayMs.toFixed(1)} ms.\n`,
+    );
+  }, 12_000);
+
   it('disconnects sockets after admin role revocation, suspension, and club membership changes', async () => {
     if (!realAuthRealtimeApp) throw new Error('The real-auth integration server did not start.');
     const auth = realAuthRealtimeApp.get(AuthService);
@@ -1555,7 +1643,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
         data: {
           id,
           email,
-          googleSubject: id,
+          googleSubject: hashGoogleSubject(id),
           firstName: 'Admin',
           lastName: 'Revocation Integration',
           role,
@@ -1718,6 +1806,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
   }, 12_000);
 
   it('broadcasts only one allowlisted dashboard update for fifty concurrent ticket scans', async () => {
+    await grantAttendeeNameVisibility([studentId(0)]);
     const rsvp = await createRsvpWithTicket(primaryEventId, studentId(0));
     const socket = connectRealtime(1, organizerId);
     await waitForSocketConnect(socket);
@@ -2032,6 +2121,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
     expect(JSON.stringify(manifest)).not.toMatch(/rsvpId|userId|token|email/i);
     expect(manifest.nextCursor).toBeUndefined();
 
+    await grantAttendeeNameVisibility([studentId(0)]);
     const lookup = await requestAs(
       organizerId,
       'GET',
@@ -2604,6 +2694,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
   });
 
   it('lets a club organizer list and filter attendee display names with the allowlisted fields', async () => {
+    await grantAttendeeNameVisibility([studentId(0), studentId(1)]);
     await appPrisma.event.update({
       where: { id: primaryEventId },
       data: { capacity: 1 },
@@ -2728,6 +2819,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
   });
 
   it('caps attendee page size at 100 and keeps pages stable', async () => {
+    await grantAttendeeNameVisibility([studentId(104)]);
     const eventId = await createEvent(150);
     await appPrisma.rsvp.createMany({
       data: studentIds.slice(0, 105).map((userId, index) => ({

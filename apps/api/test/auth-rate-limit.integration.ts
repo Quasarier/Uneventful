@@ -73,6 +73,11 @@ describe('authentication Redis rate limit integration', () => {
     } as ConfigService<Environment, true>;
     const auth = {
       authenticateAccessToken: async () => authenticatedPrincipal,
+      authenticateAccessTokenSession: async () => ({
+        principal: authenticatedPrincipal,
+        familyId: 'global-rate-limit-test-family',
+        expiresAt: Date.now() + 15 * 60_000,
+      }),
     } as unknown as AuthService;
     httpApp = await NestFactory.create(GlobalRateLimitHttpTestModule, { logger: false });
     httpApp.getHttpAdapter().getInstance().set('trust proxy', 'loopback');

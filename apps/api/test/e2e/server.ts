@@ -41,6 +41,7 @@ function setEphemeralTestCredentials(): void {
   process.env.WEB_PUSH_VAPID_PUBLIC_KEY = vapidKeys.publicKey;
   process.env.WEB_PUSH_VAPID_PRIVATE_KEY = vapidKeys.privateKey;
   process.env.WEB_PUSH_VAPID_SUBJECT = 'mailto:security@example.edu';
+  process.env.PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64 = randomBytes(32).toString('base64');
   process.env.GOOGLE_CLIENT_ID = `e2e-${randomBytes(16).toString('hex')}`;
   process.env.GOOGLE_CLIENT_SECRET = randomBytes(32).toString('base64url');
   process.env.GOOGLE_CALLBACK_URL = `http://localhost:${process.env.PORT ?? '3001'}/api/v1/auth/google/callback`;

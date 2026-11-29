@@ -80,6 +80,10 @@ export async function mockStudentApi(
   const event = options.event ?? testEvent;
   const preferences = notificationPreferences.map((preference) => ({ ...preference }));
   let personalized = true;
+  let privacyChoices = {
+    privacyNoticeVersion: null as string | null,
+    shareAttendeeNameWithOrganizers: false,
+  };
 
   await page.context().route('**/api/v1/**', async (route) => {
     const request = route.request();
@@ -139,6 +143,48 @@ export async function mockStudentApi(
         headers: corsHeaders,
         body: JSON.stringify({ deleted: true }),
       });
+      return;
+    }
+    if (url.pathname.endsWith('/me/privacy-consents')) {
+      if (request.method() === 'PATCH') {
+        const body = request.postDataJSON() as {
+          acceptPrivacyNotice: boolean;
+          shareAttendeeNameWithOrganizers: boolean;
+        };
+        privacyChoices = {
+          privacyNoticeVersion: body.acceptPrivacyNotice ? '1.0' : null,
+          shareAttendeeNameWithOrganizers: body.shareAttendeeNameWithOrganizers,
+        };
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: corsHeaders,
+        body: JSON.stringify(privacyChoices),
+      });
+      return;
+    }
+    if (url.pathname.endsWith('/me/data-export')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: corsHeaders,
+        body: JSON.stringify({
+          exportedAt: new Date().toISOString(),
+          profile,
+          rsvps: [],
+          notificationPreferences: [],
+          notificationConsents: [],
+          personalization: { personalized: true, updatedAt: null, consents: [] },
+          privacyConsents: [],
+          pushSubscriptionCount: 0,
+          reportsFiled: [],
+        }),
+      });
+      return;
+    }
+    if (url.pathname === '/api/v1/me' && request.method() === 'DELETE') {
+      await route.fulfill({ status: 204, headers: corsHeaders });
       return;
     }
     if (/\/clubs\/[^/]+\/follow$/.test(url.pathname)) {

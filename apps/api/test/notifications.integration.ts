@@ -34,6 +34,7 @@ import {
 import { enqueueNotifications } from '../src/notifications/notification-outbox';
 import { NotificationsController } from '../src/notifications/notifications.controller';
 import { NotificationsService } from '../src/notifications/notifications.service';
+import { PushSubscriptionCryptoService } from '../src/notifications/push-subscription-crypto';
 import { UnsubscribeService } from '../src/notifications/unsubscribe.service';
 import {
   type NotificationPushPayload,
@@ -72,6 +73,7 @@ function configFor(databaseUrl: string, rateLimit = 10): ConfigService<Environme
     REDIS_URL: redisUrl,
     NOTIFICATION_EMAIL_PROVIDER: 'test',
     NOTIFICATION_UNSUBSCRIBE_SECRET: unsubscribeSecret,
+    PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
     NOTIFICATION_RATE_LIMIT_PER_MINUTE: rateLimit,
     GOOGLE_CLIENT_ID: 'notifications-integration-client',
     GOOGLE_CLIENT_SECRET: 'notifications-integration-secret',
@@ -135,6 +137,7 @@ let authRepository: AuthRepository;
 let authService: AuthService;
 let rateLimitService: AuthRateLimitService;
 let notificationsService: NotificationsService;
+let subscriptionCrypto: PushSubscriptionCryptoService;
 let unsubscribeService: UnsubscribeService;
 let deliveryService: NotificationDeliveryService;
 let eventsRepository: EventsRepository;
@@ -326,7 +329,13 @@ beforeAll(async () => {
   authService = new AuthService(appConfig, authRepository);
   await authService.onModuleInit();
   unsubscribeService = new UnsubscribeService(appPrisma, appConfig);
-  notificationsService = new NotificationsService(appPrisma, appConfig, hostLookup);
+  subscriptionCrypto = new PushSubscriptionCryptoService(appConfig);
+  notificationsService = new NotificationsService(
+    appPrisma,
+    appConfig,
+    hostLookup,
+    subscriptionCrypto,
+  );
   deliveryService = new NotificationDeliveryService(
     appPrisma,
     appConfig,
@@ -335,6 +344,7 @@ beforeAll(async () => {
     emailProvider,
     pushProvider,
     hostLookup,
+    subscriptionCrypto,
   );
 
   const venueBookings = new VenueBookingsService(new VenueBookingsRepository(appPrisma), appConfig);
@@ -614,6 +624,13 @@ describe('notification PostgreSQL and Redis integration', () => {
     });
     expect(capped.status).toBe(400);
     expect(await appPrisma.pushSubscription.count({ where: { userId: currentUserId } })).toBe(5);
+    const storedSubscription = await appPrisma.pushSubscription.findFirstOrThrow({
+      where: { userId: currentUserId },
+    });
+    expect(storedSubscription.endpoint).toMatch(/^enc:v1:/);
+    expect(storedSubscription.p256dh).toMatch(/^enc:v1:/);
+    expect(storedSubscription.auth).toMatch(/^enc:v1:/);
+    expect(storedSubscription.endpoint).not.toContain('https://push');
     expect(
       await appPrisma.auditLog.count({
         where: { actorId: currentUserId, action: 'PUSH_SUBSCRIPTION_CREATED' },
@@ -890,6 +907,7 @@ describe('notification PostgreSQL and Redis integration', () => {
       emailProvider,
       pushProvider,
       hostLookup,
+      subscriptionCrypto,
     );
     await restartedDeliveryService.deliver(deliveryId);
     expect(emailTransport.messages).toHaveLength(messageCount + 1);

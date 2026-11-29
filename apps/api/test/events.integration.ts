@@ -18,6 +18,7 @@ import { JwtAuthGuard } from '../src/auth/jwt-auth.guard';
 import { RolesGuard } from '../src/auth/roles.guard';
 import { validateEnvironment, type Environment } from '../src/config/environment';
 import { PrismaService } from '../src/database/prisma.service';
+import { hashGoogleSubject } from '../src/auth/google-subject-hash';
 import { EventImageStorageService } from '../src/events/event-image-storage.service';
 import { EventsController } from '../src/events/events.controller';
 import { EventsRepository } from '../src/events/events.repository';
@@ -317,7 +318,7 @@ describe('events PostgreSQL/HTTP integration', () => {
       data: roleNames.map((role) => ({
         id: ids.get(role)!,
         email: `${role}-${ids.get(role)!}@example.edu`,
-        googleSubject: `${role}-${ids.get(role)!}`,
+        googleSubject: hashGoogleSubject(`${role}-${ids.get(role)!}`),
         firstName: role,
         lastName: 'Integration',
         role: role === 'admin' ? 'ADMIN' : role === 'student' ? 'STUDENT' : 'ORGANIZER',

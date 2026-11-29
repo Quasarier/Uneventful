@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { PrismaService } from '../src/database/prisma.service';
 import { validateEnvironment, type Environment } from '../src/config/environment';
 import { AuthRepository } from '../src/auth/auth.repository';
+import { hashGoogleSubject } from '../src/auth/google-subject-hash';
 import { AuthController } from '../src/auth/auth.controller';
 import { AuthRateLimitService } from '../src/auth/auth-rate-limit.service';
 import { AuthService } from '../src/auth/auth.service';
@@ -101,7 +102,7 @@ describe('authentication database integration', () => {
     await prisma!.user.create({
       data: {
         id: userId,
-        googleSubject: subject,
+        googleSubject: hashGoogleSubject(subject),
         email: `${subject}@example.edu`,
         firstName: 'Integration',
         lastName: 'Test',

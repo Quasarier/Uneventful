@@ -54,6 +54,9 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
     { NotificationDeliveryProcessor },
     { NotificationDeliveryService },
     { NotificationOutboxDispatcher },
+    { PrivacyRetentionProcessor },
+    { PrivacyRetentionScheduler },
+    { PrivacyRetentionService },
     { NotificationsController },
     { NotificationsService },
     { ResendEmailProvider },
@@ -128,6 +131,9 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
     import('../../src/notifications/notification-delivery.processor'),
     import('../../src/notifications/notification-delivery.service'),
     import('../../src/notifications/notification-outbox.dispatcher'),
+    import('../../src/privacy/privacy-retention.worker'),
+    import('../../src/privacy/privacy-retention.worker'),
+    import('../../src/privacy/privacy-retention.worker'),
     import('../../src/notifications/notifications.controller'),
     import('../../src/notifications/notifications.service'),
     import('../../src/notifications/email-provider'),
@@ -172,6 +178,13 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
     ConfigService,
   ]);
   defineConstructorTypes(AnalyticsService, [PrismaService, ConfigService, AnalyticsCacheService]);
+  defineConstructorTypes(PrivacyRetentionProcessor, [PrivacyRetentionService]);
+  defineConstructorTypes(PrivacyRetentionScheduler, [Object]);
+  defineConstructorTypes(PrivacyRetentionService, [
+    PrismaService,
+    ConfigService,
+    AnalyticsCacheService,
+  ]);
   defineConstructorTypes(AuthController, [
     AuthService,
     GoogleOidcService,
