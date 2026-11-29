@@ -29,8 +29,25 @@ const reviewedExpressions = new Set([
   '(MIT OR Apache-2.0)',
   '(MIT OR CC0-1.0)',
 ]);
+// These binaries are unmodified, server-side, dynamically linked; notice retained.
+const reviewedPackagesByExpression = new Map([
+  [
+    'LGPL-3.0-or-later',
+    new Set(['@img/sharp-libvips-linux-x64', '@img/sharp-libvips-linuxmusl-x64']),
+  ],
+]);
 const expressions = Object.keys(inventory).sort();
-const unreviewed = expressions.filter((expression) => !reviewedExpressions.has(expression));
+const unreviewed = expressions.filter((expression) => {
+  if (reviewedExpressions.has(expression)) return false;
+  const reviewedPackages = reviewedPackagesByExpression.get(expression);
+  if (!reviewedPackages) return true;
+  const installedPackages = inventory[expression].map((pkg) => pkg.name).sort();
+  const expectedPackages = [...reviewedPackages].sort();
+  return (
+    installedPackages.length !== expectedPackages.length ||
+    installedPackages.some((name, index) => name !== expectedPackages[index])
+  );
+});
 
 console.log(`License expressions found: ${expressions.length}`);
 for (const expression of expressions) {
