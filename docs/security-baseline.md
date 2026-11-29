@@ -182,9 +182,51 @@ derived per-user cache data. No persisted derived profile is created.
 The fixed-seed offline evaluation script reports precision@5 and candidate
 coverage on synthetic data. This is a reproducibility smoke check only; it
 does not validate production relevance, fairness, or privacy against a real
-population. Account deletion is not currently exposed as an API flow; if
-introduced, it must remove recommendation preferences/consent records and
-purge the user's derived cache before the account is considered deleted.
+population.
+
+## Privacy, export, and retention
+
+The data inventory is maintained in [data-inventory.md](./data-inventory.md).
+It records personal/linkable fields, purposes, legal-basis assumptions,
+readers, retention defaults, and deployment encryption/deletion requirements.
+`GET /me/data-export` and `DELETE /me` are self-scoped and require recent
+Google re-authentication; export fields are allowlisted, streamed with no-store
+headers, and audit logged. Account deletion cancels future RSVPs, revokes
+sessions, removes user preferences/consents/subscriptions and notification
+data, deletes recommendation caches, and anonymizes the user row. It retains
+RSVP/check-in aggregates with a null user link, revokes tickets, and rotates
+ticket hashes until the event retention window expires.
+
+Audit rows remain append-only. A deleted account keeps its stable UUID solely
+as a pseudonymous reference in foreign keys and audit records; identifying
+profile fields are replaced on the user row, and audit rows are not updated or
+deleted. Audit JSON fields are allowlisted and must not contain credentials,
+emails, names, or ticket data. Exports are generated on demand and are not
+stored server-side. Backups can retain pre-deletion data until expiry;
+restoration requires deletion-tombstone replay and retention processing before
+the restored database is exposed.
+
+Production must encrypt PostgreSQL volumes and backups, require verified TLS
+for PostgreSQL and Redis, and use HTTPS plus server-side encryption for object
+storage. The application stores Google subjects, refresh tokens, and ticket
+identifiers as one-way hashes. Push endpoint and key values are AES-256-GCM
+encrypted with a dedicated validated 32-byte environment key; endpoint lookup
+uses SHA-256 because the provider-issued endpoint is an unguessable capability
+URL, while the endpoint itself is separately encrypted. HMAC would add key
+rotation and migration requirements without improving lookup for this
+high-entropy value; reconsider if endpoints become low-entropy or
+user-selected.
+
+For deployments upgrading a database with existing plaintext push
+subscriptions, back up the key separately, stop old API and queue workers,
+apply migrations, then run
+`corepack pnpm --filter @uneventful/api privacy:encrypt-push-subscriptions --dry-run`
+to record pending rows. Run the command without `--dry-run`, repeat the dry
+run and require zero remaining rows, then start the new API and workers. The
+key comes from the deployment secret manager and is validated by the shared
+environment schema; it is never stored in migration SQL. The bounded
+encryption script is idempotent and logs counts only. Key loss makes encrypted
+subscriptions unrecoverable; users must subscribe again.
 
 ## Administrator access and moderation
 

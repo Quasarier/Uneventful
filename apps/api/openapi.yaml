@@ -992,6 +992,181 @@ paths:
                     type: boolean
                     const: true
                 required: [deleted]
+  /me/data-export:
+    get:
+      operationId: exportMyData
+      summary: Export the authenticated user's allowlisted personal data
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The caller's personal data export, without tokens or hashes.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: private, no-store
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonalDataExport'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /me/privacy-consents:
+    get:
+      operationId: getPrivacyConsents
+      summary: Get the caller's privacy notice and attendee-name sharing choices
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current privacy choices.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: private, no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivacyConsents'
+    patch:
+      operationId: updatePrivacyConsents
+      summary: Record privacy notice acceptance and attendee-name visibility consent
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePrivacyConsentsRequest'
+      responses:
+        '200':
+          description: Updated privacy choices.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrivacyConsents'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /me/account-deletion-request:
+    post:
+      operationId: requestOwnAccountDeletion
+      summary: Request account deletion after recent Google authentication
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: The request was recorded.
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /me:
+    delete:
+      operationId: deleteOwnAccount
+      summary: Delete and anonymize the authenticated user's account
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteOwnAccountRequest'
+      responses:
+        '204':
+          description: The account was deleted and the refresh cookie was cleared.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: private, no-store
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: Deletion would remove the last administrator or sole club organizer.
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/users/{id}/account-deletion-requests:
+    post:
+      operationId: requestAdminAccountDeletion
+      summary: Request deletion of a user who has requested account deletion
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountDeletionReasonRequest'
+      responses:
+        '201':
+          description: A second administrator's approval is required before expiry.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: private, no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminAccountDeletionRequest'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/account-deletion-requests/{id}/approve:
+    post:
+      operationId: approveAdminAccountDeletion
+      summary: Approve another administrator's account deletion request
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AdminGrantRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountDeletionReasonRequest'
+      responses:
+        '200':
+          description: The account deletion completed.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  status:
+                    type: string
+                    const: COMPLETED
+                required: [status]
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /clubs/{clubId}/follow:
     post:
       operationId: followClub
@@ -2062,6 +2237,263 @@ components:
         personalized:
           type: boolean
       required: [personalized]
+    PrivacyConsents:
+      type: object
+      additionalProperties: false
+      properties:
+        privacyNoticeVersion:
+          type: [string, 'null']
+        shareAttendeeNameWithOrganizers:
+          type: boolean
+      required: [privacyNoticeVersion, shareAttendeeNameWithOrganizers]
+    UpdatePrivacyConsentsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        acceptPrivacyNotice:
+          type: boolean
+        shareAttendeeNameWithOrganizers:
+          type: boolean
+      required: [acceptPrivacyNotice, shareAttendeeNameWithOrganizers]
+    DeleteOwnAccountRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        confirmation:
+          type: string
+          const: DELETE
+      required: [confirmation]
+    AccountDeletionReasonRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 1000
+      required: [reason]
+    AdminAccountDeletionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          const: PENDING
+        expiresAt:
+          type: string
+          format: date-time
+      required: [id, status, expiresAt]
+    PersonalDataExport:
+      type: object
+      additionalProperties: false
+      properties:
+        exportedAt:
+          type: string
+          format: date-time
+        profile:
+          type: object
+          additionalProperties: false
+          properties:
+            email:
+              type: string
+              format: email
+            firstName:
+              type: string
+            lastName:
+              type: string
+            avatarUrl:
+              type: [string, 'null']
+              format: uri
+            role:
+              type: string
+              enum: [STUDENT, ORGANIZER, ADMIN]
+            createdAt:
+              type: string
+              format: date-time
+          required: [email, firstName, lastName, avatarUrl, role, createdAt]
+        rsvps:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              status:
+                type: string
+                enum: [GOING, WAITLISTED, CANCELLED, CHECKED_IN]
+              waitlistPosition:
+                type: [integer, 'null']
+              checkedInAt:
+                type: [string, 'null']
+                format: date-time
+              createdAt:
+                type: string
+                format: date-time
+              event:
+                type: object
+                additionalProperties: false
+                properties:
+                  title:
+                    type: string
+                  startAt:
+                    type: string
+                    format: date-time
+                  endAt:
+                    type: string
+                    format: date-time
+                  clubName:
+                    type: string
+                  categoryName:
+                    type: string
+                required: [title, startAt, endAt, clubName, categoryName]
+              ticket:
+                oneOf:
+                  - type: 'null'
+                  - type: object
+                    additionalProperties: false
+                    properties:
+                      status:
+                        type: string
+                        enum: [ISSUED, USED, REVOKED]
+                      expiresAt:
+                        type: string
+                        format: date-time
+                    required: [status, expiresAt]
+            required: [status, waitlistPosition, checkedInAt, createdAt, event, ticket]
+        notificationPreferences:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              channel:
+                $ref: '#/components/schemas/NotificationChannel'
+              type:
+                $ref: '#/components/schemas/NotificationType'
+              enabled:
+                type: boolean
+              updatedAt:
+                type: string
+                format: date-time
+            required: [channel, type, enabled, updatedAt]
+        notificationConsents:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              channel:
+                $ref: '#/components/schemas/NotificationChannel'
+              type:
+                $ref: '#/components/schemas/NotificationType'
+              action:
+                type: string
+                enum: [GRANTED, OPTED_OUT]
+              source:
+                type: string
+              createdAt:
+                type: string
+                format: date-time
+            required: [channel, type, action, source, createdAt]
+        personalization:
+          type: object
+          additionalProperties: false
+          properties:
+            personalized:
+              type: boolean
+            updatedAt:
+              type: [string, 'null']
+              format: date-time
+            consents:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  action:
+                    type: string
+                    enum: [GRANTED, OPTED_OUT]
+                  source:
+                    type: string
+                  createdAt:
+                    type: string
+                    format: date-time
+                required: [action, source, createdAt]
+          required: [personalized, updatedAt, consents]
+        privacyConsents:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              type:
+                type: string
+                enum: [PRIVACY_NOTICE, ATTENDEE_NAME_VISIBILITY]
+              action:
+                type: string
+                enum: [GRANTED, OPTED_OUT]
+              source:
+                type: string
+              noticeVersion:
+                type: [string, 'null']
+              createdAt:
+                type: string
+                format: date-time
+            required: [type, action, source, noticeVersion, createdAt]
+        pushSubscriptionCount:
+          type: integer
+          minimum: 0
+        reportsFiled:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              targetType:
+                type: string
+                enum: [EVENT, CLUB]
+              targetId:
+                type: string
+                format: uuid
+              reason:
+                type: string
+              note:
+                type: [string, 'null']
+              status:
+                type: string
+                enum: [OPEN, RESOLVED]
+              resolutionAction:
+                type: [string, 'null']
+              resolutionReason:
+                type: [string, 'null']
+              createdAt:
+                type: string
+                format: date-time
+              resolvedAt:
+                type: [string, 'null']
+                format: date-time
+            required:
+              - targetType
+              - targetId
+              - reason
+              - note
+              - status
+              - resolutionAction
+              - resolutionReason
+              - createdAt
+              - resolvedAt
+      required:
+        - exportedAt
+        - profile
+        - rsvps
+        - notificationPreferences
+        - notificationConsents
+        - personalization
+        - privacyConsents
+        - pushSubscriptionCount
+        - reportsFiled
     Session:
       type: object
       properties:

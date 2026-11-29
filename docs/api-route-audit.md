@@ -14,6 +14,7 @@ DELETE /api/v1/admin/venues/:id
 DELETE /api/v1/clubs/:id/follow
 DELETE /api/v1/events/:id
 DELETE /api/v1/events/:id/rsvp
+DELETE /api/v1/me
 DELETE /api/v1/me/push-subscriptions
 DELETE /api/v1/me/recommendation-data
 DELETE /api/v1/venues/:id
@@ -27,8 +28,8 @@ GET /api/v1/admin/venues
 GET /api/v1/auth/google
 GET /api/v1/auth/google/callback
 GET /api/v1/auth/me
-GET /api/v1/clubs/:id/analytics
 GET /api/v1/clubs/:clubId/verification
+GET /api/v1/clubs/:id/analytics
 GET /api/v1/events
 GET /api/v1/events/:id
 GET /api/v1/events/:id/analytics
@@ -40,7 +41,9 @@ GET /api/v1/events/:id/image
 GET /api/v1/events/:id/rsvp/status
 GET /api/v1/health/live
 GET /api/v1/health/ready
+GET /api/v1/me/data-export
 GET /api/v1/me/notification-preferences
+GET /api/v1/me/privacy-consents
 GET /api/v1/me/recommendation-preference
 GET /api/v1/recommendations
 GET /api/v1/rsvps/me
@@ -50,12 +53,15 @@ PATCH /api/v1/admin/clubs/:id/verification
 PATCH /api/v1/admin/venues/:id
 PATCH /api/v1/events/:id
 PATCH /api/v1/me/notification-preferences
+PATCH /api/v1/me/privacy-consents
 PATCH /api/v1/me/recommendation-preference
 PATCH /api/v1/venues/:id
+POST /api/v1/admin/account-deletion-requests/:id/approve
 POST /api/v1/admin/admin-grant-requests/:id/approve
 POST /api/v1/admin/events/:id/approve
 POST /api/v1/admin/events/:id/reject
 POST /api/v1/admin/reports/:id/resolve
+POST /api/v1/admin/users/:id/account-deletion-requests
 POST /api/v1/admin/users/:id/admin-grant-requests
 POST /api/v1/admin/users/:id/admin-role/revoke
 POST /api/v1/admin/users/:id/organizer-memberships/:clubId
@@ -79,6 +85,7 @@ POST /api/v1/events/:id/rsvp
 POST /api/v1/events/:id/rsvp/ticket
 POST /api/v1/events/:id/submit
 POST /api/v1/events/series
+POST /api/v1/me/account-deletion-request
 POST /api/v1/me/push-subscriptions
 POST /api/v1/reports
 POST /api/v1/unsubscribe
@@ -197,3 +204,22 @@ The admin console is dynamically loaded only after the session profile reports
 `apps/web/e2e/admin.spec.ts` covers reason-confirmed approval, CSP, axe, and the
 non-admin route gate. User, report-resolution, audit, club-suspension, and
 venue-retirement browser workflows remain unverified.
+
+## Security Phase 6 privacy and data protection
+
+| Route                                                                                                                | Authorization and response scope                                                                                                                                                                                                           | Test coverage                                                                                                                                                                                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/me/data-export`                                                                                         | Authenticated caller only; recent Google authentication required; allowlisted self-data JSON, `private, no-store`, per-user daily limit, and export audit entry.                                                                           | `exports only the caller’s allowlisted data and rejects stale re-authentication` in `apps/api/test/privacy.integration.ts`; `privacy controls require Google re-auth and confirm export and account deletion` in `apps/web/e2e/accessibility.spec.ts`.                                               |
+| `GET/PATCH /api/v1/me/privacy-consents`                                                                              | Self-only notice-version and attendee-name sharing choices; consent updates are timestamped and audited.                                                                                                                                   | `records privacy notice versions and attendee-name sharing consent` in `apps/api/test/privacy.integration.ts`; browser flow in `apps/web/e2e/accessibility.spec.ts`.                                                                                                                                 |
+| `DELETE /api/v1/me`, `POST /api/v1/me/account-deletion-request`                                                      | Self-only, recent Google authentication, explicit confirmation and per-user action limit; sessions and subscriptions removed, future RSVPs cancelled, attendance pseudonymized, cache invalidated, and immutable audit reference retained. | `deletes personal data, revokes sessions, cancels RSVPs, and queues waitlist promotion`, `protects the last active administrator and the sole club organizer`, and `serializes account deletion against RSVP creation without leaving an active attendee` in `apps/api/test/privacy.integration.ts`. |
+| `POST /api/v1/admin/users/:id/account-deletion-requests`, `POST /api/v1/admin/account-deletion-requests/:id/approve` | Active admin session and current database role; recent re-authentication, distinct approver, fixed expiry window, reason, private/no-store, and audit entries.                                                                             | `requires a distinct administrator to approve an admin-initiated deletion` in `apps/api/test/privacy.integration.ts`.                                                                                                                                                                                |
+
+The hourly `PrivacyRetentionProcessor` is not an HTTP route. Its bounded,
+idempotent PostgreSQL/Redis behavior is covered by `runs idempotent bounded
+retention and preserves non-expired records` in
+`apps/api/test/privacy.integration.ts`. Push-subscription encryption and legacy
+migration compatibility are covered by
+`apps/api/src/notifications/push-subscription-crypto.spec.ts` and the real
+delivery flow in `apps/api/test/notifications.integration.ts`. The public
+privacy notice page's CSP and axe checks are in
+`apps/web/e2e/accessibility.spec.ts`.
