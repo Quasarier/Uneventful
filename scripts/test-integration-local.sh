@@ -30,6 +30,7 @@ PLAYWRIGHT_RESULTS="$(mktemp)"
 LICENSE_RESULTS="$(mktemp)"
 PLAYWRIGHT_ARGS=()
 ZAP_TEMP_DIR=''
+ZAP_REPORT_DIR=''
 ZAP_API_PID=''
 ZAP_WEB_PID=''
 
@@ -55,12 +56,14 @@ cleanup() {
   stop_zap_servers
   rm -f "$INTEGRATION_RESULTS" "$PLAYWRIGHT_RESULTS" "$LICENSE_RESULTS"
   if [ -n "$ZAP_TEMP_DIR" ]; then
-    rm -f \
-      "$ZAP_TEMP_DIR/api.log" \
-      "$ZAP_TEMP_DIR/web.log" \
-      "$ZAP_TEMP_DIR/openapi-zap.yaml" \
-      "$ZAP_TEMP_DIR/zap-api-report.json" \
-      "$ZAP_TEMP_DIR/zap-baseline-report.json"
+    rm -f "$ZAP_TEMP_DIR/api.log" "$ZAP_TEMP_DIR/web.log"
+    if [ -n "$ZAP_REPORT_DIR" ]; then
+      rm -f \
+        "$ZAP_REPORT_DIR/openapi-zap.yaml" \
+        "$ZAP_REPORT_DIR/zap-api-report.json" \
+        "$ZAP_REPORT_DIR/zap-baseline-report.json"
+      rmdir "$ZAP_REPORT_DIR" 2>/dev/null || true
+    fi
     rmdir "$ZAP_TEMP_DIR" 2>/dev/null || true
   fi
   docker rm --force "$OBJECT_STORAGE_CONTAINER" >/dev/null 2>&1 || true
@@ -153,12 +156,15 @@ run_local_zap_scans() {
   local web_ready=0
 
   ZAP_TEMP_DIR="$(mktemp -d)"
+  ZAP_REPORT_DIR="$ZAP_TEMP_DIR/zap-work"
+  mkdir -p "$ZAP_REPORT_DIR"
+  chmod 0777 "$ZAP_REPORT_DIR"
   api_secret="$("$NODE_BIN" -p "require('node:crypto').randomBytes(32).toString('base64url')")"
   zap_image='ghcr.io/zaproxy/zaproxy@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af'
   if command -v cygpath >/dev/null 2>&1; then
-    zap_temp_mount="$(cygpath -m "$ZAP_TEMP_DIR")"
+    zap_temp_mount="$(cygpath -m "$ZAP_REPORT_DIR")"
   else
-    zap_temp_mount="$ZAP_TEMP_DIR"
+    zap_temp_mount="$ZAP_REPORT_DIR"
   fi
 
   echo "Starting the E2E API for the local ZAP scans..."
@@ -216,7 +222,7 @@ run_local_zap_scans() {
     return 1
   fi
 
-  "$NODE_BIN" - "$REPO_ROOT/apps/api/openapi.yaml" "$ZAP_TEMP_DIR/openapi-zap.yaml" <<'NODE'
+  "$NODE_BIN" - "$REPO_ROOT/apps/api/openapi.yaml" "$ZAP_REPORT_DIR/openapi-zap.yaml" <<'NODE'
 const fs = require('node:fs');
 const [source, destination] = process.argv.slice(2);
 const spec = fs.readFileSync(source, 'utf8').replace(
@@ -231,25 +237,27 @@ NODE
     --add-host host.docker.internal:host-gateway \
     -v "$zap_temp_mount:/zap/wrk:rw" \
     -w /zap/wrk \
+    --user 1000:1000 \
     "$zap_image" \
     zap-api-scan.py \
       -t /zap/wrk/openapi-zap.yaml \
       -f openapi \
       -I \
       -J /zap/wrk/zap-api-report.json
-  node scripts/check-zap-findings.mjs "$ZAP_TEMP_DIR/zap-api-report.json"
+  node scripts/check-zap-findings.mjs "$ZAP_REPORT_DIR/zap-api-report.json"
 
   echo "Running the blocking OWASP ZAP baseline scan locally..."
   MSYS_NO_PATHCONV=1 docker run --rm \
     --add-host host.docker.internal:host-gateway \
     -v "$zap_temp_mount:/zap/wrk:rw" \
     -w /zap/wrk \
+    --user 1000:1000 \
     "$zap_image" \
     zap-baseline.py \
       -t http://host.docker.internal:3000/login \
       -I \
       -J zap-baseline-report.json
-  node scripts/check-zap-findings.mjs "$ZAP_TEMP_DIR/zap-baseline-report.json"
+  node scripts/check-zap-findings.mjs "$ZAP_REPORT_DIR/zap-baseline-report.json"
 
   stop_zap_servers
 }

@@ -307,12 +307,17 @@ jobs:
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/zap-api-server.log"
+          report_dir="$RUNNER_TEMP/zap-api-report"
+          zap_container="uneventful-zap-api-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$report_dir"
+          chmod 0777 "$report_dir"
           api_pid=''
           cleanup() {
             if [[ -n "$api_pid" ]]; then
               kill "$api_pid" 2>/dev/null || true
               wait "$api_pid" 2>/dev/null || true
             fi
+            docker rm --force "$zap_container" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
 
@@ -369,27 +374,38 @@ jobs:
             exit 1
           fi
 
-          node - "$GITHUB_WORKSPACE/apps/api/openapi.yaml" "$RUNNER_TEMP/openapi-zap.yaml" <<'NODE'
+          node - "$GITHUB_WORKSPACE/apps/api/openapi.yaml" "$report_dir/openapi-zap.yaml" <<'NODE'
           const fs = require('node:fs');
           const [source, destination] = process.argv.slice(2);
-          const spec = fs.readFileSync(source, 'utf8').replace(
-            'http://localhost:3001/api/v1',
-            'http://host.docker.internal:3001/api/v1'
-          );
-          fs.writeFileSync(destination, spec);
+          fs.copyFileSync(source, destination);
           NODE
 
-          docker run --rm \
-            --add-host host.docker.internal:host-gateway \
-            -v "$RUNNER_TEMP:/zap/wrk:rw" \
+          if docker run \
+            --name "$zap_container" \
+            --network host \
+            --user 1000:1000 \
+            -v "$report_dir:/zap/wrk:rw" \
             -w /zap/wrk \
             ghcr.io/zaproxy/zaproxy@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af \
             zap-api-scan.py \
               -t /zap/wrk/openapi-zap.yaml \
               -f openapi \
               -I \
-              -J /zap/wrk/zap-api-report.json
-          node scripts/check-zap-findings.mjs "$RUNNER_TEMP/zap-api-report.json"
+              -J /zap/wrk/zap-api-report.json; then
+            :
+          else
+            zap_exit=$?
+            echo "ZAP API scan failed with exit code $zap_exit. Container log:" >&2
+            docker logs "$zap_container" >&2 || true
+            echo "ZAP /zap/zap.out:" >&2
+            if docker cp "$zap_container:/zap/zap.out" "$report_dir/zap.out"; then
+              cat "$report_dir/zap.out" >&2
+            else
+              echo "The ZAP container did not produce /zap/zap.out." >&2
+            fi
+            exit "$zap_exit"
+          fi
+          node scripts/check-zap-findings.mjs "$report_dir/zap-api-report.json"
         env:
           DATABASE_URL: postgresql://uneventful_app:${{ env.E2E_APP_DB_PASSWORD }}@localhost:5432/uneventful_ci?schema=public
           REDIS_URL: redis://localhost:6379
@@ -413,7 +429,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: zap-api-report
-          path: ${{ runner.temp }}/zap-api-report.json
+          path: ${{ runner.temp }}/zap-api-report/zap-api-report.json
           if-no-files-found: warn
           retention-days: 14
 
