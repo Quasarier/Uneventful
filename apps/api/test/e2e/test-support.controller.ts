@@ -20,7 +20,7 @@ import { Public } from '../../src/auth/auth.decorators';
 import { PrismaService } from '../../src/database/prisma.service';
 import type { Response } from 'express';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { E2eImageUploadDto, E2eSessionDto } from './test-support.dto';
+import { E2eFixtureDto, E2eImageUploadDto, E2eSessionDto } from './test-support.dto';
 import { MAX_EVENT_IMAGE_SIZE } from '../../src/events/event-image.constants';
 
 const REFRESH_COOKIE = '__Secure-uneventful_refresh';
@@ -29,8 +29,8 @@ const REFRESH_COOKIE_PATH = '/api/v1/auth';
 interface Fixture {
   eventId: string;
   title: string;
-  userIds: { first: string; second: string };
-  organizerId: string;
+  studentIds: string[];
+  organizerIds: string[];
   adminId: string;
   clubId: string;
   categoryId: string;
@@ -50,14 +50,16 @@ export class E2eTestSupportController implements OnModuleDestroy {
   @Header('Cache-Control', 'no-store')
   async createFixture(
     @Headers('x-uneventful-e2e-secret') secret: string | undefined,
+    @Body() body?: E2eFixtureDto,
   ): Promise<{ fixtureId: string; eventId: string; title: string }> {
     this.assertTestSecret(secret);
     const fixtureId = randomUUID();
     const title = `E2E capacity test ${fixtureId}`;
     const adminId = randomUUID();
-    const organizerId = randomUUID();
-    const firstId = randomUUID();
-    const secondId = randomUUID();
+    const organizerIds = Array.from({ length: body?.organizerCount ?? 1 }, () => randomUUID());
+    const studentIds = Array.from({ length: body?.studentCount ?? 2 }, () => randomUUID());
+    const primaryOrganizerId = organizerIds[0];
+    if (!primaryOrganizerId) throw new Error('E2E fixtures require a primary organizer.');
     const clubId = randomUUID();
     const categoryId = randomUUID();
     const eventId = randomUUID();
@@ -70,9 +72,26 @@ export class E2eTestSupportController implements OnModuleDestroy {
       await transaction.user.createMany({
         data: [
           this.newUser(adminId, fixtureId, 'admin', 'ADMIN'),
-          this.newUser(organizerId, fixtureId, 'organizer', 'ORGANIZER'),
-          this.newUser(firstId, fixtureId, 'first', 'STUDENT'),
-          this.newUser(secondId, fixtureId, 'second', 'STUDENT'),
+          ...organizerIds.map((id, index) =>
+            this.newUser(
+              id,
+              fixtureId,
+              index === 0 ? 'organizer' : `organizer-${index}`,
+              'ORGANIZER',
+            ),
+          ),
+          ...studentIds.map((id, index) =>
+            this.newUser(
+              id,
+              fixtureId,
+              body?.studentCount === undefined
+                ? index === 0
+                  ? 'first'
+                  : 'second'
+                : `student-${index}`,
+              'STUDENT',
+            ),
+          ),
         ],
       });
       await transaction.club.create({
@@ -80,17 +99,17 @@ export class E2eTestSupportController implements OnModuleDestroy {
           id: clubId,
           name: `E2E Club ${fixtureId}`,
           slug,
-          createdById: organizerId,
+          createdById: primaryOrganizerId,
         },
       });
-      await transaction.clubMembership.create({
-        data: {
+      await transaction.clubMembership.createMany({
+        data: organizerIds.map((userId, index) => ({
           clubId,
-          userId: organizerId,
-          role: 'PRESIDENT',
+          userId,
+          role: index === 0 ? 'PRESIDENT' : 'MEMBER',
           status: 'ACTIVE',
           joinedAt: now,
-        },
+        })),
       });
       await transaction.eventCategory.create({
         data: { id: categoryId, name: `E2E Category ${fixtureId}`, slug },
@@ -105,11 +124,11 @@ export class E2eTestSupportController implements OnModuleDestroy {
           startAt,
           endAt,
           timeZone: 'UTC',
-          capacity: 1,
+          capacity: body?.eventCapacity ?? 1,
           isPublic: true,
           clubId,
           categoryId,
-          createdById: organizerId,
+          createdById: primaryOrganizerId,
           approvedById: adminId,
           approvedAt: now,
         },
@@ -119,8 +138,8 @@ export class E2eTestSupportController implements OnModuleDestroy {
     this.fixtures.set(fixtureId, {
       eventId,
       title,
-      userIds: { first: firstId, second: secondId },
-      organizerId,
+      studentIds,
+      organizerIds,
       adminId,
       clubId,
       categoryId,
@@ -140,11 +159,14 @@ export class E2eTestSupportController implements OnModuleDestroy {
     this.assertTestSecret(secret);
     const fixture = this.getFixture(fixtureId);
     const userId =
-      body.user === 'organizer'
-        ? fixture.organizerId
-        : body.user === 'admin'
-          ? fixture.adminId
-          : fixture.userIds[body.user];
+      body.user === 'admin'
+        ? fixture.adminId
+        : body.user === 'organizer'
+          ? fixture.organizerIds[body.organizerIndex ?? 0]
+          : fixture.studentIds[
+              body.user === 'first' ? 0 : body.user === 'second' ? 1 : (body.studentIndex ?? 0)
+            ];
+    if (!userId) throw new NotFoundException();
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
     const session = await this.auth.completeGoogleLogin({
       googleSubject: user.googleSubject,
@@ -187,7 +209,7 @@ export class E2eTestSupportController implements OnModuleDestroy {
     });
     if (
       !event?.pendingImageKey ||
-      event.pendingImageOwnerId !== fixture.organizerId ||
+      event.pendingImageOwnerId !== fixture.organizerIds[0] ||
       !event.pendingImageExpiresAt ||
       event.pendingImageExpiresAt <= new Date()
     ) {
@@ -275,12 +297,7 @@ export class E2eTestSupportController implements OnModuleDestroy {
   }
 
   private async cleanupFixture(fixture: Fixture): Promise<void> {
-    const userIds = [
-      fixture.userIds.first,
-      fixture.userIds.second,
-      fixture.organizerId,
-      fixture.adminId,
-    ];
+    const userIds = [...fixture.studentIds, ...fixture.organizerIds, fixture.adminId];
     await this.prisma.$transaction(async (transaction) => {
       const rsvps = await transaction.rsvp.findMany({
         where: { eventId: fixture.eventId },
@@ -298,6 +315,10 @@ export class E2eTestSupportController implements OnModuleDestroy {
       await transaction.rsvp.deleteMany({ where: { id: { in: rsvpIds } } });
       await transaction.rsvpPromotionOutbox.deleteMany({ where: { eventId: fixture.eventId } });
       await transaction.notification.deleteMany({ where: { eventId: fixture.eventId } });
+      await transaction.refreshToken.updateMany({
+        where: { userId: { in: userIds } },
+        data: { replacedById: null },
+      });
       await transaction.refreshToken.deleteMany({ where: { userId: { in: userIds } } });
       await transaction.event.delete({ where: { id: fixture.eventId } });
       await transaction.clubMembership.deleteMany({ where: { clubId: fixture.clubId } });

@@ -299,6 +299,16 @@ bash scripts/test-integration-local.sh
 
 The script requires Docker, Node.js, and Corepack/pnpm dependencies to be installed. It publishes the containers only on loopback using automatically assigned non-default ports, generates throwaway credentials, applies every migration to a new database as `uneventful_migrator`, and runs the integration tests with `uneventful_app`. It rejects preconfigured database or Redis URLs whose host is not localhost, and removes both containers on success, failure, or interruption.
 
+Set `RUN_E2E=1` to also run the Playwright suite and the pinned k6 security
+load scenarios. The load scenarios create isolated, bounded fixtures for 200
+simultaneous RSVP requests, 50 ticket scans, 200 simulated-login/refresh
+requests, and 50 dashboard socket joins. They use only throwaway test
+credentials and the test-only API fixture routes. The k6 performance ceilings
+and security test mapping are documented in
+[the security baseline](./docs/security-baseline.md). CI also runs blocking
+ZAP baseline and OpenAPI API scans, dependency/OSV/license checks, and verifies
+full-SHA GitHub Action pins.
+
 Docker Compose reads the root `.env` file automatically. Database and Redis credentials have no Compose defaults; startup fails if the required variables are absent. On a new PostgreSQL data volume, Compose creates the separate `uneventful_migrator` and `uneventful_app` roles from the two role-password variables. If the volume already exists, run the provisioning SQL once as the database bootstrap user:
 
 ```powershell

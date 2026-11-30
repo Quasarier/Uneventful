@@ -550,7 +550,7 @@ test('refreshes an expired dashboard token before reconnect and stops after refr
   });
   expect(fixtureResponse.status()).toBe(201);
   const fixture: { fixtureId: string; eventId: string } = await fixtureResponse.json();
-  const context = await browser.newContext();
+  const context = await browser.newContext({ serviceWorkers: 'block' });
   let refreshRequests = 0;
   let websocketConnections = 0;
   const page = await context.newPage();

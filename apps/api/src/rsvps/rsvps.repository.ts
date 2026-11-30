@@ -67,6 +67,11 @@ const eventAttendeeSelect = {
 
 type EventAttendeeRecord = Prisma.RsvpGetPayload<{ select: typeof eventAttendeeSelect }>;
 
+const RSVP_LOAD_TIMING_ENABLED =
+  process.env.NODE_ENV === 'test' &&
+  process.env.E2E_TEST_AUTH_BYPASS === '1' &&
+  process.env.RSVP_LOAD_TIMING === '1';
+
 @Injectable()
 export class RsvpsRepository {
   constructor(
@@ -229,14 +234,25 @@ export class RsvpsRepository {
   }
 
   async rsvp(eventId: string, userId: string, checkConflicts: boolean) {
-    return this.prisma.$transaction(
+    const transactionStartedAt = RSVP_LOAD_TIMING_ENABLED ? performance.now() : 0;
+    let transactionCallbackStartedAt = 0;
+    let userLockCompletedAt = 0;
+    let eventLockStartedAt = 0;
+    let eventLockCompletedAt = 0;
+    const result = await this.prisma.$transaction(
       async (tx) => {
+        if (RSVP_LOAD_TIMING_ENABLED) {
+          transactionCallbackStartedAt = performance.now();
+        }
         const users = await tx.$queryRaw<LockedUser[]>`
         SELECT "id", "role", "is_active", "deleted_at"
         FROM "users"
         WHERE "id" = ${userId}::uuid
         FOR UPDATE
       `;
+        if (RSVP_LOAD_TIMING_ENABLED) {
+          userLockCompletedAt = performance.now();
+        }
         const user = users[0];
         if (!user || !user.is_active || user.deleted_at !== null) {
           throw new ForbiddenException('An active student account is required.');
@@ -245,11 +261,22 @@ export class RsvpsRepository {
           throw new ForbiddenException('Only students can RSVP.');
         }
 
+        if (RSVP_LOAD_TIMING_ENABLED) {
+          eventLockStartedAt = performance.now();
+        }
         const event = await this.lockVisibleEvent(tx, eventId, userId);
+        if (RSVP_LOAD_TIMING_ENABLED) {
+          eventLockCompletedAt = performance.now();
+        }
         this.assertRsvpOpen(event.startAt, event.endAt);
 
         const existing = await tx.rsvp.findUnique({
           where: { eventId_userId: { eventId, userId } },
+          select: {
+            id: true,
+            status: true,
+            ticket: { select: { id: true, status: true } },
+          },
         });
         if (existing && existing.status !== RsvpStatus.CANCELLED) {
           throw new ConflictException('You already have an RSVP for this event.');
@@ -277,15 +304,20 @@ export class RsvpsRepository {
           }
         }
 
-        const goingCount = await tx.rsvp.count({
-          where: {
-            eventId,
-            status: { in: [RsvpStatus.GOING, RsvpStatus.CHECKED_IN] },
-          },
-        });
-        const waitlistedCount = await tx.rsvp.count({
-          where: { eventId, status: RsvpStatus.WAITLISTED },
-        });
+        const [counts] = await tx.$queryRaw<
+          Array<{ going_count: bigint; waitlisted_count: bigint }>
+        >`
+          SELECT
+            COUNT(*) FILTER (WHERE "status" IN ('GOING', 'CHECKED_IN')) AS going_count,
+            COUNT(*) FILTER (WHERE "status" = 'WAITLISTED') AS waitlisted_count
+          FROM "rsvps"
+          WHERE "event_id" = ${eventId}::uuid
+        `;
+        if (!counts) {
+          throw new Error('RSVP count query returned no result.');
+        }
+        const goingCount = Number(counts.going_count);
+        const waitlistedCount = Number(counts.waitlisted_count);
         const going =
           event.capacity === null || (goingCount < event.capacity && waitlistedCount === 0);
         const waitlistPosition = going ? null : await this.nextWaitlistPosition(tx, eventId);
@@ -300,7 +332,13 @@ export class RsvpsRepository {
             });
 
         const ticketToken = going
-          ? await this.issueTicketInTransaction(tx, rsvp.id, event.id, event.endAt)
+          ? await this.issueTicketInTransaction(
+              tx,
+              rsvp.id,
+              event.id,
+              event.endAt,
+              existing?.ticket ?? null,
+            )
           : null;
         const notificationType = going
           ? NotificationType.RSVP_CONFIRMED
@@ -337,6 +375,19 @@ export class RsvpsRepository {
       },
       { maxWait: 30_000, timeout: 30_000 },
     );
+    if (RSVP_LOAD_TIMING_ENABLED) {
+      const completedAt = performance.now();
+      process.stdout.write(
+        `RSVP_LOAD_TIMING ${JSON.stringify({
+          transaction_acquire_ms: transactionCallbackStartedAt - transactionStartedAt,
+          user_lock_query_ms: userLockCompletedAt - transactionCallbackStartedAt,
+          event_lock_query_ms: eventLockCompletedAt - eventLockStartedAt,
+          post_event_lock_ms: completedAt - eventLockCompletedAt,
+          total_transaction_ms: completedAt - transactionStartedAt,
+        })}\n`,
+      );
+    }
+    return result;
   }
 
   async cancel(eventId: string, userId: string) {
@@ -526,19 +577,49 @@ export class RsvpsRepository {
   }
 
   private async lockVisibleEvent(tx: Prisma.TransactionClient, eventId: string, userId: string) {
-    let event = await tx.event.findFirst({
-      where: this.visibleRsvpEventWhere(eventId, userId),
-      select: visibleRsvpEventSelect,
-    });
-    if (!event) {
-      throw new NotFoundException('Event not found.');
-    }
-
-    await this.lockEvent(tx, eventId);
-    event = await tx.event.findFirst({
-      where: this.visibleRsvpEventWhere(eventId, userId),
-      select: visibleRsvpEventSelect,
-    });
+    const [event] = await tx.$queryRaw<
+      Array<{
+        id: string;
+        title: string;
+        status: EventStatus;
+        startAt: Date;
+        endAt: Date;
+        capacity: number | null;
+        isPublic: boolean;
+      }>
+    >`
+      SELECT
+        e."id",
+        e."title",
+        e."status",
+        e."start_at" AS "startAt",
+        e."end_at" AS "endAt",
+        e."capacity",
+        e."is_public" AS "isPublic"
+      FROM "events" e
+      JOIN "clubs" c ON c."id" = e."club_id"
+      WHERE e."id" = ${eventId}::uuid
+        AND e."status" = ${EventStatus.APPROVED}::"event_status"
+        AND e."deleted_at" IS NULL
+        AND c."verification_status" <> ${ClubVerificationStatus.SUSPENDED}::"club_verification_status"
+        AND (
+          e."is_public" = true
+          OR (
+            c."deleted_at" IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM "club_memberships" m
+              JOIN "users" u ON u."id" = m."user_id"
+              WHERE m."club_id" = c."id"
+                AND m."user_id" = ${userId}::uuid
+                AND m."status" = 'ACTIVE'::"club_membership_status"
+                AND u."is_active" = true
+                AND u."deleted_at" IS NULL
+            )
+          )
+        )
+      FOR UPDATE OF e
+    `;
     if (!event) {
       throw new NotFoundException('Event not found.');
     }
@@ -589,12 +670,16 @@ export class RsvpsRepository {
     rsvpId: string,
     eventId: string,
     eventEndAt: Date,
+    knownTicket?: { id: string; status: TicketStatus } | null,
   ): Promise<string> {
     const expiresAt = TicketSigningService.expiresAt(eventEndAt);
-    const existing = await tx.ticket.findUnique({
-      where: { rsvpId },
-      select: { id: true, status: true },
-    });
+    const existing =
+      knownTicket === undefined
+        ? await tx.ticket.findUnique({
+            where: { rsvpId },
+            select: { id: true, status: true },
+          })
+        : knownTicket;
     let ticketId: string;
     if (!existing) {
       ticketId = randomUUID();

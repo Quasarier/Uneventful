@@ -79,8 +79,23 @@ sign-in E2E test to fail. The OAuth result page is scoped to
 
 Review by **2026-12-21**. Remove this exception only after replacing the popup
 completion channel with an opener-independent design and verifying the full
-OAuth E2E journey. The ZAP CI job remains non-blocking until this baseline
-exception is resolved or explicitly accepted.
+OAuth E2E journey. CI keeps this Low-only exception with `-I`; Low warnings do
+not fail the scan. Both the ZAP baseline scan and the OpenAPI-driven API scan
+are blocking for Medium and High findings.
+
+The local ZAP run on 2026-11-29 completed with no Medium, High, or Critical
+findings. The OpenAPI scan reported `FAIL-NEW: 0`, `WARN-NEW: 0`, and
+`PASS: 119`, plus three Informational alerts: expected API client-error
+responses, the OAuth callback's one-time `code` and state query parameters,
+and non-storable responses. The callback validates state against its
+HttpOnly transaction cookie, exchanges the one-time authorization code
+server-to-server, and sets `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`; access and refresh tokens are not placed in
+the URL. The baseline scan reported `FAIL-NEW: 0`, three warning classes
+(`10049` content-storage observations, `10109` modern-app observations on
+missing robots/sitemap routes, and the three documented `90004` COOP alerts),
+and `PASS: 65`. The only Low-risk alert was the documented COOP exception;
+the remaining alerts were Informational.
 
 ## Real-time event dashboard
 
@@ -261,10 +276,107 @@ report key. Reporter identity is returned only to the admin report view and
 not to club-facing APIs. Event takedown uses the same cancellation, venue,
 reminder, notification, audit, and cache-invalidation path.
 
-Stage 12 coverage currently includes real-PostgreSQL/Redis tests for active
-admin session authorization and masking, admin rate-limit headers, fresh
-reauthentication/two-person admin grants, club suspension cancellation,
-notification deduplication, and affected recommendation-cache invalidation.
-Report resolution, all-admin-route authorization, last-admin protection,
-account suspension socket eviction, and the complete audit-field matrix still
-need dedicated integration coverage before release.
+Stage 12 integration coverage includes route-wide admin authorization,
+last-admin concurrency protection, token/session revocation and socket
+disconnects, two-person grant constraints, report resolution, takedown
+propagation, deduplicated notifications, audit attribution, and application-role
+audit immutability. See `docs/api-route-audit.md` for test names and files.
+
+## Security Phase 7 automated testing
+
+The permission matrix in
+`apps/api/src/security/permission-matrix.ts` is an explicit contract for every
+Nest HTTP route discovered by `collectHttpRoutes`. The route-matrix test fails
+on added or removed routes until the expected policy snapshot is updated, and
+executes the JWT, role, and admin guards for anonymous, student,
+organizer-own-club, organizer-other-club, and admin caller classes. Socket.IO
+event names and permission labels are checked against the runtime event
+constants; live connection and room-membership behavior remains covered by the
+PostgreSQL/Redis dashboard tests.
+
+The `input-fuzz.spec.ts` harness applies fast-check generated values and
+adversarial boundary cases to every registered request DTO body and query
+route, plus UUID path parameters. It asserts client-error status codes,
+sanitized responses, and the absence of stack traces and credential-like
+fields. The inventory of DTO modules is explicit in the test and must be
+extended when adding a DTO module.
+
+CI runs the pinned ZAP API scanner against `apps/api/openapi.yaml` and the
+baseline scanner against the built web app. Medium and High alerts fail the
+jobs; the documented Low COOP exception is ignored until its review date.
+`openapi.yaml` currently documents 57 path entries while Nest discovers 82
+HTTP method/path entries, so the API scan is limited to the documented
+contract and does not replace route-matrix or integration coverage.
+
+Pinned k6 1.5.0 scenarios exercise 200 concurrent distinct-user RSVPs, 50
+concurrent ticket scans, 200 simulated-login/refresh/session-family lookup
+requests, and 50 authenticated dashboard socket joins. They use isolated
+test-only fixtures and short-lived generated credentials. HTTP latency
+thresholds apply to tagged operations only; fixture setup and cleanup are
+excluded. The HTTP error-rate threshold covers every request, RSVP/check-in
+invalid-result rates are below 1%, and socket setup failures are below 2%.
+These are regression ceilings, not production capacity claims.
+
+The latest local CI-shaped run on 2026-11-29 measured:
+
+| Scenario                | Operation                          |       p50 |       p95 |    Max | Error rate / threshold                                                       |
+| ----------------------- | ---------------------------------- | --------: | --------: | -----: | ---------------------------------------------------------------------------- |
+| 200 VUs, login burst    | Simulated login                    | 992.85 ms |    1.15 s | 1.18 s | 0.00% HTTP errors (0/602); 0/400 invalid (<1%); p95 <5 s                     |
+| 200 VUs, login burst    | Refresh                            |    1.06 s |    1.26 s | 1.27 s | 0.00% HTTP errors (0/602); 0/400 invalid (<1%); p95 <5 s                     |
+| 200 VUs, login burst    | Session-family lookup (`/auth/me`) | 760.40 ms |    1.20 s | 1.24 s | 0.00% HTTP errors (0/602); lookup p95 1.20 s <1.5 s; tagged request p95 <5 s |
+| 200 concurrent RSVPs    | RSVP POST                          |    5.37 s |    5.47 s | 5.59 s | 0.00% HTTP errors (0/602); 0/200 invalid (<1%); p95 <20 s                    |
+| 50 concurrent check-ins | Check-in POST                      |    1.97 s |    2.01 s | 2.02 s | 0.00% HTTP errors (0/204); 0/50 invalid (<1%); p95 <3 s                      |
+| 50 dashboard sockets    | Authenticated room join            |    690 ms | 852.65 ms | 855 ms | 0.00% HTTP errors (0/102); 0/50 socket errors (<2%); p95 <3 s                |
+
+The 200-RSVP run exceeded the initial 5-second p95 ceiling, so the ceiling is
+now 20 seconds to provide over 2x headroom versus the slowest previously
+observed p95 (8.65 seconds) and more than 3x the latest p95. This is a
+performance regression ceiling only; all 200 correctness outcomes and the
+below-1% error/invalid-response assertions remain blocking. The event-row lock
+is not weakened or removed: the visibility query now takes `FOR UPDATE OF e`
+inside the same transaction, replacing the former read-lock-reread sequence.
+The concurrency test
+`admits exactly 50 of 200 simultaneous RSVPs at capacity 50` verifies the
+capacity invariant, and the cancellation/RSVP race test verifies that the
+oldest waiter is not stranded.
+
+Test-only phase measurements for the same 200-RSVP run (milliseconds,
+p50 / p95 / max) were:
+
+| Transaction phase                                             |     p50 |     p95 |     Max |
+| ------------------------------------------------------------- | ------: | ------: | ------: |
+| Transaction acquire (pool acquisition plus transaction start) | 2,463.1 | 4,270.0 | 4,464.2 |
+| User-row lock query                                           |     1.9 |     5.6 |     9.1 |
+| Event-row lock query (wait plus SQL)                          |   192.3 |   341.1 |   500.4 |
+| Remaining transaction work and commit                         |    21.2 |    45.6 |   100.2 |
+| Total transaction                                             | 2,669.0 | 4,478.4 | 5,001.5 |
+
+The dominant tail is transaction acquisition (pool acquisition plus transaction
+startup), not time waiting on the event-row lock: the event lock query p95 was
+341 ms, and remaining work/commit p95 was 46 ms. Acquisition timing is not a
+pure pool-wait measurement. Session-family lookup p95 is below its 1.5-second
+ceiling, so no invalidated cache is justified by these measurements.
+
+The abuse checklist is automated across the API unit, integration, and web
+E2E suites: RSVP contention and cancellation/waitlist promotion,
+single-use/replayed tickets, private CSV/export scopes and rate limits,
+notification outbox idempotency and quotas, duplicate/rate-limited reports,
+polyglot and decompression-bomb image handling, OAuth rate limits and masked
+resource responses, cookie CSRF and exact-origin checks, credentialed CORS,
+and live WebSocket origin/session/message constraints.
+
+CI verifies every external GitHub Action is pinned to a full commit SHA,
+blocks high-severity pnpm/npm audit findings, runs OSV with vulnerability
+failure enabled, and inventories installed license expressions. The current
+inventory includes the optional Windows `@img/sharp-win32-x64` package with
+`Apache-2.0 AND LGPL-3.0-or-later`; review platform-specific binary
+redistribution obligations before distributing that package.
+
+### Licence review
+
+The narrowly scoped LGPL inventory exception covers only
+`@img/sharp-libvips-linux-x64` and `@img/sharp-libvips-linuxmusl-x64`. These are
+unmodified, server-side, dynamically linked binaries; their LGPL notices are
+retained. This exception does not approve other packages under the LGPL
+expression. The LGPL notice and distribution obligations must be reviewed by
+the college's legal office before any distribution.

@@ -17,6 +17,7 @@ import { AuthRateLimitService, SESSION_REVOCATION_CHANNEL } from '../auth/auth-r
 import { AuthService, type AuthenticatedAccessSession } from '../auth/auth.service';
 import { EventDashboardRepository } from './event-dashboard.repository';
 import { MAX_REALTIME_MESSAGE_BYTES } from './realtime-io.adapter';
+import { REALTIME_CLIENT_EVENTS, REALTIME_SOCKET_EVENTS } from './realtime-events';
 import type { EventDashboardPublisher } from './event-dashboard.types';
 
 const MAX_CONNECTIONS_PER_USER = 3;
@@ -155,7 +156,7 @@ export class EventDashboardGateway
     );
     socket.data.expiryTimer.unref();
     socket.onAny((event, ...args: unknown[]) => this.validateIncomingMessage(socket, event, args));
-    socket.on('dashboard:join', (payload: unknown, acknowledgement?: unknown) => {
+    socket.on(REALTIME_SOCKET_EVENTS.join, (payload: unknown, acknowledgement?: unknown) => {
       void this.joinDashboard(socket, payload, acknowledgement).catch(() => {
         this.logger.error('Could not authorize or join a dashboard room.');
         this.getAcknowledgement(acknowledgement)?.({
@@ -164,7 +165,7 @@ export class EventDashboardGateway
         });
       });
     });
-    socket.on('dashboard:leave', (payload: unknown, acknowledgement?: unknown) => {
+    socket.on(REALTIME_SOCKET_EVENTS.leave, (payload: unknown, acknowledgement?: unknown) => {
       void this.leaveDashboard(socket, payload, acknowledgement).catch(() => {
         this.logger.error('Could not leave a dashboard room.');
         this.getAcknowledgement(acknowledgement)?.({
@@ -189,7 +190,7 @@ export class EventDashboardGateway
   async publishCheckIn(eventId: string): Promise<void> {
     const snapshot = await this.repository.snapshot(eventId);
     if (snapshot) {
-      this.namespace.to(roomName(eventId)).emit('dashboard:update', snapshot);
+      this.namespace.to(roomName(eventId)).emit(REALTIME_SOCKET_EVENTS.update, snapshot);
     }
   }
 
@@ -256,7 +257,7 @@ export class EventDashboardGateway
       payloadSize = Number.POSITIVE_INFINITY;
     }
     if (
-      !['dashboard:join', 'dashboard:leave'].includes(event) ||
+      !(REALTIME_CLIENT_EVENTS as readonly string[]).includes(event) ||
       payloadSize > MAX_REALTIME_MESSAGE_BYTES
     ) {
       if (isAcknowledgement(acknowledgement)) {
@@ -344,7 +345,7 @@ export class EventDashboardGateway
           if (!(await this.repository.canJoin(eventId, socket.data.session.principal))) {
             await socket.leave(roomName(eventId));
             socket.data.joinedEventIds.delete(eventId);
-            socket.emit('dashboard:access-revoked', { eventId });
+            socket.emit(REALTIME_SOCKET_EVENTS.accessRevoked, { eventId });
           }
         }
       } catch {

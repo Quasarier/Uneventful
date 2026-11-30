@@ -2693,6 +2693,56 @@ describe('RSVP PostgreSQL concurrency integration', () => {
     });
   });
 
+  it('keeps hidden and nonexistent RSVP target timing distributions broadly comparable', async () => {
+    const hiddenEventId = await createEvent(5, EventStatus.DRAFT);
+    const unknownEventId = randomUUID();
+    const sampleStatusRequest = async (eventId: string, requesterId: string): Promise<number> => {
+      const startedAt = performance.now();
+      const response = await requestAs(requesterId, 'GET', `/events/${eventId}/rsvp/status`);
+      const durationMs = performance.now() - startedAt;
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toEqual({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: 'Event not found.',
+        path: '/api/v1/events/:id/rsvp/status',
+      });
+      return durationMs;
+    };
+
+    await sampleStatusRequest(hiddenEventId, studentId(0));
+    await sampleStatusRequest(unknownEventId, studentId(1));
+
+    const hiddenDurations: number[] = [];
+    const unknownDurations: number[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      const requesterId = studentId(index + 2);
+      if (index % 2 === 0) {
+        hiddenDurations.push(await sampleStatusRequest(hiddenEventId, requesterId));
+        unknownDurations.push(await sampleStatusRequest(unknownEventId, requesterId));
+      } else {
+        unknownDurations.push(await sampleStatusRequest(unknownEventId, requesterId));
+        hiddenDurations.push(await sampleStatusRequest(hiddenEventId, requesterId));
+      }
+    }
+
+    const median = (durations: number[]): number => {
+      const sorted = [...durations].sort((left, right) => left - right);
+      return (sorted[9]! + sorted[10]!) / 2;
+    };
+    const p90 = (durations: number[]): number => {
+      const sorted = [...durations].sort((left, right) => left - right);
+      return sorted[Math.ceil(sorted.length * 0.9) - 1]!;
+    };
+    const hiddenMedian = median(hiddenDurations);
+    const unknownMedian = median(unknownDurations);
+
+    expect(Math.abs(hiddenMedian - unknownMedian)).toBeLessThan(
+      Math.max(250, Math.min(hiddenMedian, unknownMedian) * 6),
+    );
+    expect(Math.abs(p90(hiddenDurations) - p90(unknownDurations))).toBeLessThan(1_000);
+  }, 30_000);
+
   it('lets a club organizer list and filter attendee display names with the allowlisted fields', async () => {
     await grantAttendeeNameVisibility([studentId(0), studentId(1)]);
     await appPrisma.event.update({

@@ -1,7 +1,7 @@
 import helmet from 'helmet';
 import { createServer } from 'node:http';
-import { describe, expect, it } from 'vitest';
-import { createCorsOptions, helmetOptions } from './http-security';
+import { describe, expect, it, vi } from 'vitest';
+import { createCorsOptions, disableExpressPoweredBy, helmetOptions } from './http-security';
 
 describe('HTTP security configuration', () => {
   it('allows credentialed CORS only from the configured web origin', () => {
@@ -39,5 +39,11 @@ describe('HTTP security configuration', () => {
         server.close((error) => (error ? reject(error) : resolve())),
       );
     }
+  });
+
+  it('disables Express powered-by headers', () => {
+    const app = { disable: vi.fn() };
+    disableExpressPoweredBy(app);
+    expect(app.disable).toHaveBeenCalledExactlyOnceWith('x-powered-by');
   });
 });

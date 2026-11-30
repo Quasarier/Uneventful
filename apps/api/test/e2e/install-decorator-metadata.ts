@@ -34,7 +34,7 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
     { CreateEventDto },
     { CreateImageUploadDto },
     { CreateRsvpDto },
-    { E2eSessionDto },
+    { E2eFixtureDto, E2eSessionDto },
     { E2eTestSupportController },
     { EventImageStorageService },
     { EventDashboardGateway },
@@ -353,7 +353,7 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
   defineMethodTypes(RsvpsController, 'cancel', [Object, String]);
   defineMethodTypes(RsvpsController, 'issueTicket', [Object, String]);
   defineMethodTypes(MyRsvpsController, 'listMine', [Object]);
-  defineMethodTypes(E2eTestSupportController, 'createFixture', [String]);
+  defineMethodTypes(E2eTestSupportController, 'createFixture', [String, E2eFixtureDto]);
   defineMethodTypes(E2eTestSupportController, 'createSession', [
     String,
     String,

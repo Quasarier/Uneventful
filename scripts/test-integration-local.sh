@@ -7,9 +7,10 @@ cd "$REPO_ROOT"
 
 NODE_BIN="$(command -v node || command -v node.exe || true)"
 if [ -z "$NODE_BIN" ]; then
-  echo "Node.js is required to generate temporary credentials and validate URLs." >&2
+  echo "Node.js is required to check workflow references and generate test credentials." >&2
   exit 1
 fi
+"$NODE_BIN" scripts/check-workflow-references.mjs
 
 if command -v node >/dev/null 2>&1 && command -v corepack >/dev/null 2>&1; then
   PNPM_MODE="native"
@@ -26,7 +27,12 @@ REDIS_CONTAINER="uneventful-it-redis-$RUN_ID"
 OBJECT_STORAGE_CONTAINER="uneventful-it-object-storage-$RUN_ID"
 INTEGRATION_RESULTS="$(mktemp)"
 PLAYWRIGHT_RESULTS="$(mktemp)"
+LICENSE_RESULTS="$(mktemp)"
 PLAYWRIGHT_ARGS=()
+ZAP_TEMP_DIR=''
+ZAP_REPORT_DIR=''
+ZAP_API_PID=''
+ZAP_WEB_PID=''
 
 if [ -n "${PLAYWRIGHT_WORKERS:-}" ]; then
   if ! [[ "$PLAYWRIGHT_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
@@ -47,7 +53,19 @@ fi
 cleanup() {
   status=$?
   trap - EXIT INT TERM
-  rm -f "$INTEGRATION_RESULTS" "$PLAYWRIGHT_RESULTS"
+  stop_zap_servers
+  rm -f "$INTEGRATION_RESULTS" "$PLAYWRIGHT_RESULTS" "$LICENSE_RESULTS"
+  if [ -n "$ZAP_TEMP_DIR" ]; then
+    rm -f "$ZAP_TEMP_DIR/api.log" "$ZAP_TEMP_DIR/web.log"
+    if [ -n "$ZAP_REPORT_DIR" ]; then
+      rm -f \
+        "$ZAP_REPORT_DIR/openapi-zap.yaml" \
+        "$ZAP_REPORT_DIR/zap-api-report.json" \
+        "$ZAP_REPORT_DIR/zap-baseline-report.json"
+      rmdir "$ZAP_REPORT_DIR" 2>/dev/null || true
+    fi
+    rmdir "$ZAP_TEMP_DIR" 2>/dev/null || true
+  fi
   docker rm --force "$OBJECT_STORAGE_CONTAINER" >/dev/null 2>&1 || true
   docker rm --force "$POSTGRES_CONTAINER" >/dev/null 2>&1 || true
   docker rm --force "$REDIS_CONTAINER" >/dev/null 2>&1 || true
@@ -119,6 +137,131 @@ run_ci_seed() {
   fi
 }
 
+stop_zap_servers() {
+  for process_id in "$ZAP_API_PID" "$ZAP_WEB_PID"; do
+    if [ -n "$process_id" ]; then
+      kill "$process_id" 2>/dev/null || true
+      wait "$process_id" 2>/dev/null || true
+    fi
+  done
+  ZAP_API_PID=''
+  ZAP_WEB_PID=''
+}
+
+run_local_zap_scans() {
+  local api_secret
+  local zap_image
+  local zap_temp_mount
+  local api_ready=0
+  local web_ready=0
+
+  ZAP_TEMP_DIR="$(mktemp -d)"
+  ZAP_REPORT_DIR="$ZAP_TEMP_DIR/zap-work"
+  mkdir -p "$ZAP_REPORT_DIR"
+  chmod 0777 "$ZAP_REPORT_DIR"
+  api_secret="$("$NODE_BIN" -p "require('node:crypto').randomBytes(32).toString('base64url')")"
+  zap_image='ghcr.io/zaproxy/zaproxy@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af'
+  if command -v cygpath >/dev/null 2>&1; then
+    zap_temp_mount="$(cygpath -m "$ZAP_REPORT_DIR")"
+  else
+    zap_temp_mount="$ZAP_REPORT_DIR"
+  fi
+
+  echo "Starting the E2E API for the local ZAP scans..."
+  (
+    cd "$REPO_ROOT/apps/api"
+    exec env \
+      E2E_TEST_AUTH_BYPASS=1 \
+      E2E_TEST_AUTH_BYPASS_SECRET="$api_secret" \
+      CAMPUS_TIME_ZONE=America/New_York \
+      NODE_ENV=test \
+      PORT=3001 \
+      WEB_ORIGIN=http://localhost:3000 \
+      "$NODE_BIN" --import tsx test/e2e/server.ts
+  ) >"$ZAP_TEMP_DIR/api.log" 2>&1 &
+  ZAP_API_PID=$!
+  for ((attempt = 0; attempt < 60; attempt++)); do
+    if ! kill -0 "$ZAP_API_PID" 2>/dev/null; then
+      break
+    fi
+    if curl --fail --silent http://127.0.0.1:3001/api/v1/health/ready >/dev/null; then
+      api_ready=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$api_ready" != "1" ]; then
+    cat "$ZAP_TEMP_DIR/api.log" >&2
+    echo "The E2E API did not become ready for the local ZAP scan." >&2
+    return 1
+  fi
+
+  echo "Starting the built web app for the local ZAP baseline scan..."
+  (
+    cd "$REPO_ROOT/apps/web"
+    exec env \
+      NODE_ENV=production \
+      NEXT_PUBLIC_WEB_ORIGIN=http://localhost:3000 \
+      NEXT_PUBLIC_API_BASE_URL=http://localhost:3001/api/v1 \
+      "$NODE_BIN" node_modules/next/dist/bin/next start --hostname 0.0.0.0
+  ) >"$ZAP_TEMP_DIR/web.log" 2>&1 &
+  ZAP_WEB_PID=$!
+  for ((attempt = 0; attempt < 60; attempt++)); do
+    if ! kill -0 "$ZAP_WEB_PID" 2>/dev/null; then
+      break
+    fi
+    if curl --fail --silent http://127.0.0.1:3000/login >/dev/null; then
+      web_ready=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$web_ready" != "1" ]; then
+    cat "$ZAP_TEMP_DIR/web.log" >&2
+    echo "The web app did not become ready for the local ZAP baseline scan." >&2
+    return 1
+  fi
+
+  "$NODE_BIN" - "$REPO_ROOT/apps/api/openapi.yaml" "$ZAP_REPORT_DIR/openapi-zap.yaml" <<'NODE'
+const fs = require('node:fs');
+const [source, destination] = process.argv.slice(2);
+const spec = fs.readFileSync(source, 'utf8').replace(
+  'http://localhost:3001/api/v1',
+  'http://host.docker.internal:3001/api/v1'
+);
+fs.writeFileSync(destination, spec);
+NODE
+
+  echo "Running the blocking OWASP ZAP API scan locally..."
+  MSYS_NO_PATHCONV=1 docker run --rm \
+    --add-host host.docker.internal:host-gateway \
+    -v "$zap_temp_mount:/zap/wrk:rw" \
+    -w /zap/wrk \
+    --user 1000:1000 \
+    "$zap_image" \
+    zap-api-scan.py \
+      -t /zap/wrk/openapi-zap.yaml \
+      -f openapi \
+      -I \
+      -J /zap/wrk/zap-api-report.json
+  node scripts/check-zap-findings.mjs "$ZAP_REPORT_DIR/zap-api-report.json"
+
+  echo "Running the blocking OWASP ZAP baseline scan locally..."
+  MSYS_NO_PATHCONV=1 docker run --rm \
+    --add-host host.docker.internal:host-gateway \
+    -v "$zap_temp_mount:/zap/wrk:rw" \
+    -w /zap/wrk \
+    --user 1000:1000 \
+    "$zap_image" \
+    zap-baseline.py \
+      -t http://host.docker.internal:3000/login \
+      -I \
+      -J zap-baseline-report.json
+  node scripts/check-zap-findings.mjs "$ZAP_REPORT_DIR/zap-baseline-report.json"
+
+  stop_zap_servers
+}
+
 for url_name in \
   DATABASE_URL \
   MIGRATION_DATABASE_URL \
@@ -153,6 +296,13 @@ MSYS_NO_PATHCONV=1 docker run --rm \
     --exclude='**/.next/**' --exclude='**/dist/**' \
     --exclude='**/node_modules/**' --exclude='**/coverage/**' \
     --config p/owasp-top-ten --config p/typescript apps
+
+echo "Verifying full-SHA pins for all GitHub Actions..."
+node scripts/check-pinned-actions.mjs
+
+echo "Reviewing installed dependency licenses..."
+NODE_NO_WARNINGS=1 run_pnpm licenses list --json > "$LICENSE_RESULTS"
+node scripts/check-license-inventory.mjs "$LICENSE_RESULTS"
 
 POSTGRES_DB="uneventful_ci"
 POSTGRES_USER="uneventful_ci_bootstrap"
@@ -356,6 +506,11 @@ if (testCount < minimum) {
 NODE
   echo "Running the full Playwright suite against the disposable API, PostgreSQL, and Redis..."
 run_pnpm --filter @uneventful/web test:e2e "${PLAYWRIGHT_ARGS[@]}"
+
+  echo "Running the pinned k6 security load scenarios..."
+  bash scripts/run-security-load-tests.sh
+
+run_local_zap_scans
 fi
 
 echo "Running API PostgreSQL and Redis integration tests..."
@@ -367,7 +522,7 @@ node - "$INTEGRATION_RESULTS" <<'NODE'
 const fs = require('node:fs');
 const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const count = report.numTotalTests;
-const minimum = 134;
+const minimum = 137;
 console.log(`API integration test count: ${count}`);
 if (!Number.isSafeInteger(count) || count < minimum) {
 console.error(`The API integration suite ran ${count} tests; minimum is ${minimum}.`);
@@ -376,3 +531,18 @@ process.exit(1);
 NODE
 
 echo "Integration tests passed; disposable containers will now be removed."
+
+if [ "${RUN_E2E:-0}" = "1" ]; then
+  echo "Building the full workspace before checking for generated untracked files..."
+  NEXT_PUBLIC_WEB_ORIGIN=http://localhost:3000 \
+    NEXT_PUBLIC_API_BASE_URL=http://localhost:3001/api/v1 \
+    run_pnpm build
+
+  status="$(git status --porcelain)"
+  if grep -q '^?? ' <<<"$status"; then
+    echo "Build left untracked files in the worktree:" >&2
+    grep '^?? ' <<<"$status" >&2
+    exit 1
+  fi
+  echo "Build created no untracked files."
+fi
