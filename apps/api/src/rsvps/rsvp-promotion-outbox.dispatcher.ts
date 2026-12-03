@@ -2,6 +2,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { PrismaService } from '../database/prisma.service';
+import { MetricsService } from '../observability/metrics.service';
 import { RSVP_PROMOTION_JOB, RSVP_PROMOTION_QUEUE } from './rsvp-queue.constants';
 
 @Injectable()
@@ -14,6 +15,7 @@ export class RsvpPromotionOutboxDispatcher implements OnModuleInit, OnModuleDest
     private readonly prisma: PrismaService,
     @InjectQueue(RSVP_PROMOTION_QUEUE)
     private readonly queue: Queue,
+    private readonly metrics?: MetricsService,
   ) {}
 
   onModuleInit(): void {
@@ -61,6 +63,21 @@ export class RsvpPromotionOutboxDispatcher implements OnModuleInit, OnModuleDest
           where: { id: record.id, dispatchedAt: null },
           data: { dispatchedAt: new Date() },
         });
+      }
+      if (this.metrics) {
+        const [counts, outboxPending] = await Promise.all([
+          this.queue.getJobCounts('waiting', 'active', 'delayed', 'failed'),
+          this.prisma.rsvpPromotionOutbox.count({ where: { dispatchedAt: null } }),
+        ]);
+        const states = [
+          ['waiting', counts.waiting],
+          ['active', counts.active],
+          ['delayed', counts.delayed],
+          ['failed', counts.failed],
+        ] as const;
+        for (const [state, count] of states) {
+          this.metrics.recordQueueBacklog('rsvp_promotion', state, count ?? 0, outboxPending);
+        }
       }
     } finally {
       this.dispatching = false;

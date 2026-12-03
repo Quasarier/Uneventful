@@ -14,6 +14,9 @@ import { RealtimeIoAdapter } from '../../src/realtime/realtime-io.adapter';
 import { createCorsOptions, disableExpressPoweredBy, helmetOptions } from '../../src/http-security';
 import { assertE2eTestEnvironment } from './test-only-environment';
 import { installDecoratorMetadataForTsx } from './install-decorator-metadata';
+import { DeniedAccessProbeTracker } from '../../src/observability/denied-access-probe-tracker';
+import { MetricsService } from '../../src/observability/metrics.service';
+import { createRequestLoggingMiddleware } from '../../src/observability/request-logging.middleware';
 
 function setEphemeralTestCredentials(): void {
   const keyPair = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -95,6 +98,9 @@ async function bootstrap(): Promise<void> {
   const config = app.get(ConfigService<Environment, true>);
   app.useWebSocketAdapter(new RealtimeIoAdapter(app, config.get('WEB_ORIGIN', { infer: true })));
   app.getHttpAdapter().getInstance().set('trust proxy', 0);
+  app.use(
+    createRequestLoggingMiddleware(app.get(MetricsService), app.get(DeniedAccessProbeTracker)),
+  );
   configureRequestBodyLimits(app);
   app.setGlobalPrefix('api/v1');
   disableExpressPoweredBy(app.getHttpAdapter().getInstance());

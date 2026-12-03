@@ -22,7 +22,6 @@ import { HttpExceptionFilter } from '../src/http-exception.filter';
 
 const redisUrl = process.env.TEST_REDIS_URL;
 const anonymousRateLimit = 301;
-const anonymousRateLimitTestIp = '198.51.100.44';
 const authenticatedUserId = randomUUID();
 const authenticatedPrincipal: AuthPrincipal = {
   id: authenticatedUserId,
@@ -34,8 +33,8 @@ const authenticatedPrincipal: AuthPrincipal = {
 class GlobalRateLimitTestController {
   @Public()
   @Get('anonymous')
-  anonymous(): { status: 'ok' } {
-    return { status: 'ok' };
+  anonymous(@Req() request: AuthenticatedRequest): { status: 'ok'; clientIp: string } {
+    return { status: 'ok', clientIp: request.ip ?? '' };
   }
 
   @Get('authenticated')
@@ -80,7 +79,7 @@ describe('authentication Redis rate limit integration', () => {
       }),
     } as unknown as AuthService;
     httpApp = await NestFactory.create(GlobalRateLimitHttpTestModule, { logger: false });
-    httpApp.getHttpAdapter().getInstance().set('trust proxy', 'loopback');
+    httpApp.getHttpAdapter().getInstance().set('trust proxy', 0);
     httpApp.setGlobalPrefix('api/v1');
     httpApp.useGlobalFilters(new HttpExceptionFilter());
     httpApp.useGlobalGuards(
@@ -156,20 +155,35 @@ describe('authentication Redis rate limit integration', () => {
     expect(limited.headers.get('retry-after')).toBe('60');
   });
 
+  it('does not trust client-supplied forwarding headers when identifying an anonymous IP', async () => {
+    const response = await fetch(`${httpBaseUrl}/anonymous`, {
+      headers: { 'X-Forwarded-For': '203.0.113.99' },
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      status: 'ok',
+      clientIp: '127.0.0.1',
+    });
+  });
+
   it('returns 429 with Retry-After when the anonymous IP limit is exceeded over HTTP', async () => {
-    const clientIp = anonymousRateLimitTestIp;
+    const clientIp = '127.0.0.1';
     const digest = createHash('sha256').update(clientIp).digest('hex');
     await redis.del(`uneventful:auth-rate:v1:api-anonymous-ip:${digest}`);
 
     for (let attempt = 0; attempt < anonymousRateLimit; attempt += 1) {
       const response = await fetch(`${httpBaseUrl}/anonymous`, {
-        headers: { 'X-Forwarded-For': clientIp },
+        headers: { 'X-Forwarded-For': '198.51.100.44' },
       });
       expect(response.status).toBe(200);
+      if (attempt === 0) {
+        await expect(response.json()).resolves.toEqual({ status: 'ok', clientIp });
+      }
     }
 
     const limited = await fetch(`${httpBaseUrl}/anonymous`, {
-      headers: { 'X-Forwarded-For': clientIp },
+      headers: { 'X-Forwarded-For': '203.0.113.99' },
     });
     expect(limited.status).toBe(429);
     expect(limited.headers.get('retry-after')).toBe('60');

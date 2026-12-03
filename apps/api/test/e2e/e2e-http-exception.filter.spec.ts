@@ -5,6 +5,7 @@ import { E2eHttpExceptionFilter } from './e2e-http-exception.filter';
 function createHttpHost() {
   const response = {
     setHeader: vi.fn(),
+    getHeader: vi.fn(),
     status: vi.fn().mockReturnThis(),
     json: vi.fn(),
   };

@@ -18,6 +18,7 @@ import { RsvpsService } from './rsvps.service';
 import { TicketSigningService } from './ticket-signing.service';
 import { EventDashboardModule } from '../realtime/event-dashboard.module';
 import { AnalyticsModule } from '../analytics/analytics.module';
+import { MetricsModule } from '../observability/metrics.module';
 
 function redisConnection(redisUrl: string) {
   const url = new URL(redisUrl);
@@ -38,6 +39,7 @@ function redisConnection(redisUrl: string) {
     AppConfigModule,
     EventDashboardModule,
     AnalyticsModule,
+    MetricsModule,
     AuthRateLimitModule,
     DatabaseModule,
     BullModule.forRootAsync({

@@ -5,9 +5,10 @@ import { DatabaseModule } from '../database/database.module';
 import { EventDashboardGateway } from './event-dashboard.gateway';
 import { EventDashboardRepository } from './event-dashboard.repository';
 import { EVENT_DASHBOARD_PUBLISHER } from './event-dashboard.types';
+import { MetricsModule } from '../observability/metrics.module';
 
 @Module({
-  imports: [AppConfigModule, AuthModule, DatabaseModule],
+  imports: [AppConfigModule, AuthModule, DatabaseModule, MetricsModule],
   providers: [
     EventDashboardRepository,
     EventDashboardGateway,
