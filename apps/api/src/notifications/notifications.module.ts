@@ -20,12 +20,14 @@ import { resolvePushHost } from './push-endpoint';
 import { NOTIFICATION_PUSH_PROVIDER, VapidPushProvider } from './web-push-provider';
 import { UnsubscribeService } from './unsubscribe.service';
 import { PushSubscriptionCryptoService } from './push-subscription-crypto';
+import { MetricsModule } from '../observability/metrics.module';
 
 @Module({
   imports: [
     AppConfigModule,
     AuthRateLimitModule,
     DatabaseModule,
+    MetricsModule,
     BullModule.registerQueue({ name: NOTIFICATION_DELIVERY_QUEUE }),
   ],
   controllers: [NotificationsController],

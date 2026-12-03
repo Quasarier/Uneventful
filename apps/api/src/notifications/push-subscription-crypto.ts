@@ -66,9 +66,21 @@ export class PushSubscriptionCryptoService {
 
   decrypt(value: string): string {
     const key = this.config.get('PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64', { infer: true });
-    if (!key && value.startsWith(PREFIX)) {
+    const previousKey = this.config.get('PUSH_SUBSCRIPTION_PREVIOUS_ENCRYPTION_KEY_B64', {
+      infer: true,
+    });
+    if (!key && !previousKey && value.startsWith(PREFIX)) {
       throw new ServiceUnavailableException('Push subscription data is unavailable.');
     }
-    return key ? decryptPushSubscriptionField(value, key) : value;
+    if (!value.startsWith(PREFIX)) return value;
+    if (key) {
+      try {
+        return decryptPushSubscriptionField(value, key);
+      } catch (error) {
+        if (!previousKey) throw error;
+      }
+    }
+    if (previousKey) return decryptPushSubscriptionField(value, previousKey);
+    throw new ServiceUnavailableException('Push subscription data is unavailable.');
   }
 }

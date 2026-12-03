@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import webPush from 'web-push';
+import * as webPush from 'web-push';
 import type { Environment } from '../config/environment';
 
 export interface PushSubscriptionData {

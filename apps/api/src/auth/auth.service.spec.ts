@@ -1,6 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { UnauthorizedException } from '@nestjs/common';
-import { exportPKCS8, exportSPKI, generateKeyPair, SignJWT } from 'jose';
+import { decodeProtectedHeader, exportPKCS8, exportSPKI, generateKeyPair, SignJWT } from 'jose';
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Environment } from '../config/environment';
@@ -18,6 +18,7 @@ describe('AuthService', () => {
   let publicKeyPem: string;
   let previousPublicKeyPem: string;
   let userId: string;
+  let config: ConfigService<Environment, true>;
 
   beforeEach(async () => {
     const keyPair = await generateKeyPair('RS256', {
@@ -33,7 +34,7 @@ describe('AuthService', () => {
     publicKeyPem = await exportSPKI(keyPair.publicKey);
     previousPublicKeyPem = await exportSPKI(previousKeyPair.publicKey);
     const privateKeyPem = await exportPKCS8(keyPair.privateKey);
-    const config = {
+    config = {
       get: (key: string) => {
         switch (key) {
           case 'JWT_PRIVATE_KEY_B64':
@@ -308,6 +309,61 @@ describe('AuthService', () => {
       id: userId,
       role: 'STUDENT',
     });
+  });
+
+  it('rejects a previous-key token after that key is removed from configuration', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const previousKeyToken = await createAccessToken({
+      privateKey: previousPrivateKey,
+      keyId: 'previous-key',
+      userId,
+      issuedAt: now,
+      expiresAt: now + 900,
+    });
+    const configWithoutPreviousKey = {
+      get: (key: string) =>
+        key === 'JWT_PREVIOUS_KEY_ID' || key === 'JWT_PREVIOUS_PUBLIC_KEY_B64'
+          ? undefined
+          : config.get(key as never),
+    } as ConfigService<Environment, true>;
+    const rotatedService = new AuthService(configWithoutPreviousKey, repository);
+    await rotatedService.onModuleInit();
+
+    await expect(rotatedService.authenticateAccessToken(previousKeyToken)).rejects.toThrow(
+      'Access token key ID is not recognized.',
+    );
+    expect(repository.findUserState).not.toHaveBeenCalled();
+  });
+
+  it('issues new access tokens with the configured current key ID', async () => {
+    const newCurrentKeyId = 'rotation-current-key';
+    const rotatedConfig = {
+      get: (key: string) => (key === 'JWT_KEY_ID' ? newCurrentKeyId : config.get(key as never)),
+    } as ConfigService<Environment, true>;
+    const rotatedService = new AuthService(rotatedConfig, repository);
+    await rotatedService.onModuleInit();
+    vi.spyOn(repository, 'createOrUpdateGoogleUser').mockResolvedValue({
+      id: userId,
+      email: 'student@example.edu',
+      googleSubject: 'subject-hash',
+      firstName: 'Campus',
+      lastName: 'Student',
+      avatarUrl: null,
+      role: 'STUDENT',
+      tokenVersion: 0,
+      isActive: true,
+      deletedAt: null,
+    });
+
+    const session = await rotatedService.completeGoogleLogin({
+      email: 'student@example.edu',
+      googleSubject: 'google-subject',
+      firstName: 'Campus',
+      lastName: 'Student',
+      avatarUrl: null,
+    });
+
+    expect(decodeProtectedHeader(session.accessToken).kid).toBe(newCurrentKeyId);
   });
 
   it('rejects a token whose key ID is not in the current/previous allowlist', async () => {
