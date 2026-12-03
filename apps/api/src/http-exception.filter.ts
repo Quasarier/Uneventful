@@ -1,6 +1,13 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus } from '@nestjs/common';
-import type { Request, Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import type { Response } from 'express';
 import { AuthRateLimitExceededException } from './auth/auth-rate-limit.service';
+import { ErrorTrackingService } from './observability/error-tracking.service';
+import { scrubErrorReport } from './observability/error-report-scrubber';
+import {
+  getSafeRouteTemplate,
+  type CorrelatedRequest,
+} from './observability/request-logging.middleware';
 import { VenueConflictException } from './venues/venue-conflict.exception';
 
 function errorCodeFor(status: number): string {
@@ -26,10 +33,12 @@ function errorCodeFor(status: number): string {
 
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
+  constructor(private readonly errorTracking?: ErrorTrackingService) {}
+
   catch(exception: unknown, host: ArgumentsHost): void {
     const http = host.switchToHttp();
     const response = http.getResponse<Response>();
-    const request = http.getRequest<Request>();
+    const request = http.getRequest<CorrelatedRequest>();
     if (exception instanceof VenueConflictException) {
       response.status(HttpStatus.CONFLICT).json({
         statusCode: HttpStatus.CONFLICT,
@@ -85,10 +94,28 @@ export class HttpExceptionFilter implements ExceptionFilter {
         : 'Internal server error';
     const maskedAdminNotFound =
       status === HttpStatus.NOT_FOUND && 'adminOnly' in request && request.adminOnly === true;
+    const safeRoute = getSafeRouteTemplate(request);
     const path =
-      status === HttpStatus.NOT_FOUND && request.route
-        ? `${request.baseUrl}${request.route.path}`
-        : request.path;
+      safeRoute !== '/unmatched'
+        ? safeRoute
+        : status === HttpStatus.NOT_FOUND || status >= HttpStatus.INTERNAL_SERVER_ERROR
+          ? '/unmatched'
+          : request.path;
+    if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
+      const correlationId = request.correlationId ?? randomUUID();
+      response.setHeader('X-Correlation-ID', correlationId);
+      const report = scrubErrorReport(exception, correlationId, status);
+      process.stderr.write(
+        `${JSON.stringify({
+          timestamp: new Date().toISOString(),
+          level: 'error',
+          ...report,
+          method: /^[A-Z]{3,8}$/.test(request.method) ? request.method : 'OTHER',
+          route: safeRoute,
+        })}\n`,
+      );
+      this.errorTracking?.capture(exception, correlationId, status);
+    }
 
     if (exception instanceof AuthRateLimitExceededException) {
       response.setHeader('Retry-After', String(exception.retryAfterSeconds));

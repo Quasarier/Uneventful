@@ -4,10 +4,11 @@ import { HttpExceptionFilter } from './http-exception.filter';
 
 function createHttpHost(path = '/api/v1/events') {
   const response = {
+    setHeader: vi.fn(),
     status: vi.fn().mockReturnThis(),
     json: vi.fn(),
   };
-  const request = { path };
+  const request = { path, method: 'GET', baseUrl: '', route: undefined };
   const host = {
     switchToHttp: () => ({
       getResponse: () => response,
@@ -47,13 +48,14 @@ describe('HttpExceptionFilter', () => {
       statusCode: 500,
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Internal server error',
-      path: '/api/v1/events',
+      path: '/unmatched',
     });
   });
 
-  it('does not log or return personal data from an unhandled server error', () => {
+  it('returns a correlation ID and logs only scrubbed metadata for an unhandled server error', () => {
     const filter = new HttpExceptionFilter();
-    const { host, response } = createHttpHost('/api/v1/me/data-export');
+    const { host, response } = createHttpHost('/api/v1/me/data-export/student@example.edu');
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     const logError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const logWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
@@ -70,11 +72,20 @@ describe('HttpExceptionFilter', () => {
         statusCode: 500,
         code: 'INTERNAL_SERVER_ERROR',
         message: 'Internal server error',
-        path: '/api/v1/me/data-export',
+        path: '/unmatched',
       });
+      const correlationId = response.setHeader.mock.calls[0]?.[1];
+      expect(response.setHeader).toHaveBeenCalledWith('X-Correlation-ID', expect.any(String));
+      const logged = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
+      expect(logged).toContain(correlationId);
+      expect(logged).toContain('"event":"http.server_error"');
+      expect(logged).not.toContain('student@example.edu');
+      expect(logged).not.toContain('Maya Chen');
+      expect(logged).not.toContain('secret-ticket-value');
       expect(logError).not.toHaveBeenCalled();
       expect(logWarn).not.toHaveBeenCalled();
     } finally {
+      stderr.mockRestore();
       logError.mockRestore();
       logWarn.mockRestore();
     }
@@ -118,6 +129,7 @@ describe('HttpExceptionFilter', () => {
     };
     const request = {
       path: '/api/v1/events/unknown-or-hidden-id/image',
+      method: 'GET',
       baseUrl: '',
       route: { path: '/api/v1/events/:id/image' },
     };

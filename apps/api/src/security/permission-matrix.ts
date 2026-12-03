@@ -33,6 +33,7 @@ export const expectedHttpPermissions = {
   'GET /api/v1/events/:id/rsvp/status': 'AUTHENTICATED',
   'GET /api/v1/health/live': 'PUBLIC',
   'GET /api/v1/health/ready': 'PUBLIC',
+  'GET /api/v1/metrics': 'PUBLIC',
   'GET /api/v1/me/data-export': 'AUTHENTICATED',
   'GET /api/v1/me/notification-preferences': 'AUTHENTICATED',
   'GET /api/v1/me/privacy-consents': 'AUTHENTICATED',
