@@ -269,6 +269,6 @@ fi
 
 echo "Seeding production-like test data, then validating encrypted backup and restore..."
 "${compose[@]}" run --rm --no-deps seed
-"$repo_root/scripts/test-postgres-backup-restore.sh" "$environment_file" "${POSTGRES_DB}_restore" "$project_name"
+bash "$repo_root/scripts/test-postgres-backup-restore.sh" "$environment_file" "${POSTGRES_DB}_restore" "$project_name"
 
 echo "Compose smoke checks passed: non-root users, read-only roots, private DB/Redis ports, readiness, migration-role separation, and encrypted restore."
