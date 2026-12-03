@@ -1,0 +1,16 @@
+.git
+.github
+.husky
+.next
+**/.next
+**/node_modules
+node_modules
+**/dist
+**/coverage
+**/generated/prisma
+.env
+.env.*
+!.env.example
+*.log
+playwright-report
+test-results

@@ -1,6 +1,9 @@
 services:
   postgres:
-    image: postgres:17-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065
+    image: uneventful-postgres:local
+    build:
+      context: .
+      dockerfile: infra/images/postgres/Dockerfile
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
@@ -21,7 +24,10 @@ services:
       start_period: 10s
 
   redis:
-    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    image: uneventful-redis:local
+    build:
+      context: .
+      dockerfile: infra/images/redis/Dockerfile
     restart: unless-stopped
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
