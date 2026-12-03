@@ -1,0 +1,17 @@
+{
+  "Rules": [
+    {
+      "ID": "expire-abandoned-event-image-uploads",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "event-uploads/staging/"
+      },
+      "Expiration": {
+        "Days": 1
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    }
+  ]
+}
