@@ -29,6 +29,7 @@ import {
 import { PUSH_HOST_LOOKUP } from './notifications.service';
 import { NOTIFICATION_DELIVERY_LEASE_MS } from './notification.constants';
 import { PushSubscriptionCryptoService } from './push-subscription-crypto';
+import { MetricsService } from '../observability/metrics.service';
 
 const terminalStatuses = [
   NotificationDeliveryStatus.SENT,
@@ -86,6 +87,7 @@ export class NotificationDeliveryService {
     @Inject(PUSH_HOST_LOOKUP)
     private readonly hostLookup: PushHostLookup,
     private readonly subscriptionCrypto: PushSubscriptionCryptoService,
+    private readonly metrics?: MetricsService,
   ) {}
 
   async deliver(deliveryId: string): Promise<void> {
@@ -165,6 +167,7 @@ export class NotificationDeliveryService {
         }
       }
     } catch {
+      this.metrics?.recordNotificationFailure();
       await this.prisma.notificationDelivery.updateMany({
         where: { id: delivery.id, status: NotificationDeliveryStatus.PROCESSING },
         data: { status: NotificationDeliveryStatus.PENDING, lockedAt: null },
@@ -175,13 +178,14 @@ export class NotificationDeliveryService {
   }
 
   async markDeadLettered(deliveryId: string): Promise<void> {
-    await this.prisma.notificationDelivery.updateMany({
+    const updated = await this.prisma.notificationDelivery.updateMany({
       where: {
         id: deliveryId,
         status: { in: [NotificationDeliveryStatus.PENDING, NotificationDeliveryStatus.PROCESSING] },
       },
       data: { status: NotificationDeliveryStatus.DEAD_LETTERED, lockedAt: null },
     });
+    if (updated.count > 0) this.metrics?.recordNotificationDeadLetter();
     this.logger.error('A notification delivery reached its retry limit.');
     const delivery = await this.prisma.notificationDelivery.findUnique({
       where: { id: deliveryId },

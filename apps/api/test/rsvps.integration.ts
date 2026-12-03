@@ -56,6 +56,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { AnalyticsCacheService } from '../src/analytics/analytics-cache.service';
 import { AnalyticsController } from '../src/analytics/analytics.controller';
 import { AnalyticsService } from '../src/analytics/analytics.service';
+import { MetricsService } from '../src/observability/metrics.service';
 import { AdminService } from '../src/admin/admin.service';
 import { PrivacyService } from '../src/privacy/privacy.service';
 import { VenueBookingsRepository } from '../src/venues/venue-bookings.repository';
@@ -432,6 +433,7 @@ class RsvpHttpIntegrationModule {}
   providers: [
     EventDashboardGateway,
     EventDashboardRepository,
+    MetricsService,
     { provide: PrismaService, useFactory: () => activePrisma },
     { provide: AuthService, useValue: realtimeAuthStub },
     { provide: AuthRateLimitService, useFactory: () => rateLimitService },
@@ -445,6 +447,7 @@ class RealtimeIntegrationModule {}
   providers: [
     EventDashboardGateway,
     EventDashboardRepository,
+    MetricsService,
     { provide: PrismaService, useFactory: () => activePrisma },
     {
       provide: AuthRepository,

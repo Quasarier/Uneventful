@@ -10,6 +10,10 @@ import { HttpExceptionFilter } from './http-exception.filter';
 import { createCorsOptions, disableExpressPoweredBy, helmetOptions } from './http-security';
 import { configureRequestBodyLimits } from './request-body-limits';
 import { RealtimeIoAdapter } from './realtime/realtime-io.adapter';
+import { DeniedAccessProbeTracker } from './observability/denied-access-probe-tracker';
+import { ErrorTrackingService } from './observability/error-tracking.service';
+import { MetricsService } from './observability/metrics.service';
+import { createRequestLoggingMiddleware } from './observability/request-logging.middleware';
 
 async function bootstrap(): Promise<void> {
   const { AppModule } = await import('./app.module');
@@ -19,6 +23,9 @@ async function bootstrap(): Promise<void> {
   });
   app.enableShutdownHooks();
   const config = app.get(ConfigService<Environment, true>);
+  app.use(
+    createRequestLoggingMiddleware(app.get(MetricsService), app.get(DeniedAccessProbeTracker)),
+  );
   app.useWebSocketAdapter(new RealtimeIoAdapter(app, config.get('WEB_ORIGIN', { infer: true })));
 
   app
@@ -37,7 +44,7 @@ async function bootstrap(): Promise<void> {
       transform: true,
     }),
   );
-  app.useGlobalFilters(new HttpExceptionFilter());
+  app.useGlobalFilters(new HttpExceptionFilter(app.get(ErrorTrackingService)));
 
   await app.listen(config.get('PORT', { infer: true }), '0.0.0.0');
 }

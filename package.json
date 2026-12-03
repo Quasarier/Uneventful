@@ -1,10 +1,10 @@
 {
   "name": "uneventful",
   "private": true,
-  "packageManager": "pnpm@10.7.1",
+  "packageManager": "pnpm@10.34.9",
   "engines": {
     "node": ">=22.13.0",
-    "pnpm": ">=10.7.1"
+    "pnpm": ">=10.34.9"
   },
   "scripts": {
     "dev": "docker compose up -d && corepack pnpm --parallel --filter @uneventful/api --filter @uneventful/web run dev",
@@ -38,12 +38,15 @@
     "overrides": {
       "effect": "3.22.5",
       "axe-core": "4.14.0",
-      "glob@13.0.6": "14.0.2",
-      "minimatch@10.2.6": "11.0.1",
-      "postcss": "8.5.32"
+      "glob@13.0.6": "14.0.6",
+      "minimatch@10.2.6": "11.0.9",
+      "postcss": "8.5.32",
+      "cross-spawn@7": "7.1.0",
+      "ws@8": "8.23.0",
+      "terser": "5.51.3"
     }
   },
   "lint-staged": {
-    "*.{js,mjs,cjs,ts,tsx,json,md,yml,yaml,css}": "prettier --write"
+    "*.{js,mjs,cjs,ts,tsx,json,md,yml,yaml,css}": "node ./node_modules/prettier/bin/prettier.cjs --write"
   }
 }

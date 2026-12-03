@@ -3,6 +3,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import type { Queue } from 'bullmq';
 import { NotificationDeliveryStatus } from '../../generated/prisma/client';
 import { PrismaService } from '../database/prisma.service';
+import { MetricsService } from '../observability/metrics.service';
 import {
   MAX_NOTIFICATION_JOB_ATTEMPTS,
   NOTIFICATION_DELIVERY_JOB,
@@ -22,6 +23,7 @@ export class NotificationOutboxDispatcher implements OnModuleInit, OnModuleDestr
     private readonly prisma: PrismaService,
     @InjectQueue(NOTIFICATION_DELIVERY_QUEUE)
     private readonly queue: Queue,
+    private readonly metrics?: MetricsService,
   ) {}
 
   onModuleInit(): void {
@@ -75,6 +77,32 @@ export class NotificationOutboxDispatcher implements OnModuleInit, OnModuleDestr
             removeOnFail: 1_000,
           },
         );
+      }
+      if (this.metrics) {
+        const [counts, outboxPending] = await Promise.all([
+          this.queue.getJobCounts('waiting', 'active', 'delayed', 'failed'),
+          this.prisma.notificationDelivery.count({
+            where: {
+              status: {
+                in: [NotificationDeliveryStatus.PENDING, NotificationDeliveryStatus.PROCESSING],
+              },
+            },
+          }),
+        ]);
+        const states = [
+          ['waiting', counts.waiting],
+          ['active', counts.active],
+          ['delayed', counts.delayed],
+          ['failed', counts.failed],
+        ] as const;
+        for (const [state, count] of states) {
+          this.metrics.recordQueueBacklog(
+            'notification_delivery',
+            state,
+            count ?? 0,
+            outboxPending,
+          );
+        }
       }
     } finally {
       this.dispatching = false;

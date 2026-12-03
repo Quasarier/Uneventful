@@ -12,7 +12,8 @@ import { AuthRateLimitService, AUTH_RATE_LIMIT_REDIS } from './auth-rate-limit.s
       useFactory: (config: ConfigService<Environment, true>) =>
         new Redis(config.get('REDIS_URL', { infer: true }), {
           lazyConnect: true,
-          maxRetriesPerRequest: 1,
+          connectTimeout: config.get('REDIS_CONNECT_TIMEOUT_MS', { infer: true }),
+          maxRetriesPerRequest: config.get('REDIS_MAX_RETRIES_PER_REQUEST', { infer: true }),
           retryStrategy: (attempt) => (attempt >= 3 ? null : Math.min(attempt * 250, 1000)),
         }),
     },

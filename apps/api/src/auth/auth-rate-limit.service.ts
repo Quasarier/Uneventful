@@ -69,7 +69,9 @@ return {1, 0}
 `;
 
 export type SessionRevocation =
-  { familyId: string; userId?: never } | { userId: string; familyId?: never };
+  | { familyId: string; userId?: never; all?: never }
+  | { userId: string; familyId?: never; all?: never }
+  | { all: true; familyId?: never; userId?: never };
 
 export type AuthRateLimitScope =
   | 'api-user'

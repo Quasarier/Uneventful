@@ -13,6 +13,7 @@ import { AnalyticsModule } from './analytics/analytics.module';
 import { AdminModule } from './admin/admin.module';
 import { ClubsModule } from './clubs/clubs.module';
 import { PrivacyModule } from './privacy/privacy.module';
+import { MetricsModule } from './observability/metrics.module';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { PrivacyModule } from './privacy/privacy.module';
     AdminModule,
     ClubsModule,
     PrivacyModule,
+    MetricsModule,
     DatabaseModule,
   ],
   controllers: [AppController],

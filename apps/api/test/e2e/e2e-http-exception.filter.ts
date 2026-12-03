@@ -1,5 +1,5 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { HttpExceptionFilter } from '../../src/http-exception.filter';
 
@@ -72,9 +72,14 @@ export class E2eHttpExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const status = getStatus(exception);
     if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
-      const correlationId = randomUUID();
-      const response = host.switchToHttp().getResponse<Response>();
-      response.setHeader('X-Correlation-ID', correlationId);
+      const http = host.switchToHttp();
+      const request = http.getRequest<Request & { correlationId?: string }>();
+      const correlationId = request.correlationId ?? randomUUID();
+      request.correlationId = correlationId;
+      const response = http.getResponse<Response>();
+      if (!response.getHeader('X-Correlation-ID')) {
+        response.setHeader('X-Correlation-ID', correlationId);
+      }
       process.stdout.write(
         `${JSON.stringify({
           event: 'e2e_http_5xx',

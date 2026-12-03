@@ -170,9 +170,11 @@ run_local_zap_scans() {
   echo "Starting the E2E API for the local ZAP scans..."
   (
     cd "$REPO_ROOT/apps/api"
+    # Active ZAP requests should reach validation, not exhaust the shared IP limit.
     exec env \
       E2E_TEST_AUTH_BYPASS=1 \
       E2E_TEST_AUTH_BYPASS_SECRET="$api_secret" \
+      ANONYMOUS_RATE_LIMIT_PER_MINUTE=10000 \
       CAMPUS_TIME_ZONE=America/New_York \
       NODE_ENV=test \
       PORT=3001 \
@@ -301,6 +303,7 @@ echo "Verifying full-SHA pins for all GitHub Actions..."
 node scripts/check-pinned-actions.mjs
 
 echo "Reviewing installed dependency licenses..."
+node --test scripts/check-license-inventory.test.mjs
 NODE_NO_WARNINGS=1 run_pnpm licenses list --json > "$LICENSE_RESULTS"
 node scripts/check-license-inventory.mjs "$LICENSE_RESULTS"
 
@@ -314,9 +317,13 @@ PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64="$("$NODE_BIN" -p "require('node:crypto').r
 OBJECT_STORAGE_ACCESS_KEY="e2e$("$NODE_BIN" -p "require('node:crypto').randomBytes(12).toString('hex')")"
 OBJECT_STORAGE_SECRET_KEY="$("$NODE_BIN" -p "require('node:crypto').randomBytes(32).toString('hex')")"
 
-POSTGRES_IMAGE="postgres:17-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065"
-REDIS_IMAGE="redis:7.4-alpine"
+POSTGRES_IMAGE="uneventful-postgres:local"
+REDIS_IMAGE="uneventful-redis:local"
 OBJECT_STORAGE_IMAGE="ghcr.io/versity/versitygw@sha256:dd880fd85c3faba0411da8798d3f6f0827a779d962f257f3624b1fef76d56b7b"
+
+echo "Building patched PostgreSQL and Redis images from pinned base digests..."
+docker build --pull --file infra/images/postgres/Dockerfile --tag "$POSTGRES_IMAGE" .
+docker build --pull --file infra/images/redis/Dockerfile --tag "$REDIS_IMAGE" .
 
 echo "Starting the disposable PostgreSQL 17 container..."
 docker run --detach --rm \
@@ -436,6 +443,12 @@ export TEST_MIGRATION_DATABASE_URL TEST_REDIS_URL REDIS_URL
 export OBJECT_STORAGE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
 export PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64
 export NODE_ENV=test
+export DATABASE_POOL_MAX="${DATABASE_POOL_MAX:-10}"
+export DATABASE_POOL_IDLE_TIMEOUT_MS="${DATABASE_POOL_IDLE_TIMEOUT_MS:-10000}"
+export DATABASE_POOL_CONNECTION_TIMEOUT_MS="${DATABASE_POOL_CONNECTION_TIMEOUT_MS:-5000}"
+export REDIS_MAX_CLIENTS="${REDIS_MAX_CLIENTS:-256}"
+export REDIS_CONNECT_TIMEOUT_MS="${REDIS_CONNECT_TIMEOUT_MS:-5000}"
+export REDIS_MAX_RETRIES_PER_REQUEST="${REDIS_MAX_RETRIES_PER_REQUEST:-1}"
 export UNEVENTFUL_MIGRATOR_DB_PASSWORD="$MIGRATOR_PASSWORD"
 export UNEVENTFUL_APP_DB_PASSWORD="$APP_PASSWORD"
 
@@ -522,7 +535,7 @@ node - "$INTEGRATION_RESULTS" <<'NODE'
 const fs = require('node:fs');
 const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const count = report.numTotalTests;
-const minimum = 137;
+const minimum = 138;
 console.log(`API integration test count: ${count}`);
 if (!Number.isSafeInteger(count) || count < minimum) {
 console.error(`The API integration suite ran ${count} tests; minimum is ${minimum}.`);
@@ -534,15 +547,19 @@ echo "Integration tests passed; disposable containers will now be removed."
 
 if [ "${RUN_E2E:-0}" = "1" ]; then
   echo "Building the full workspace before checking for generated untracked files..."
+  untracked_before_build="$(git ls-files --others --exclude-standard | LC_ALL=C sort)"
   NEXT_PUBLIC_WEB_ORIGIN=http://localhost:3000 \
     NEXT_PUBLIC_API_BASE_URL=http://localhost:3001/api/v1 \
     run_pnpm build
 
-  status="$(git status --porcelain)"
-  if grep -q '^?? ' <<<"$status"; then
-    echo "Build left untracked files in the worktree:" >&2
-    grep '^?? ' <<<"$status" >&2
+  untracked_after_build="$(git ls-files --others --exclude-standard | LC_ALL=C sort)"
+  new_untracked="$(comm -13 \
+    <(printf '%s\n' "$untracked_before_build") \
+    <(printf '%s\n' "$untracked_after_build") | sed '/^$/d')"
+  if [ -n "$new_untracked" ]; then
+    echo "Build created new untracked files:" >&2
+    printf '%s\n' "$new_untracked" >&2
     exit 1
   fi
-  echo "Build created no untracked files."
+  echo "Build created no new untracked files."
 fi

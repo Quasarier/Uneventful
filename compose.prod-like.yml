@@ -1,0 +1,217 @@
+services:
+  postgres:
+    image: uneventful-postgres:local
+    build:
+      context: .
+      dockerfile: infra/images/postgres/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Generate POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Generate POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Generate POSTGRES_PASSWORD}
+      UNEVENTFUL_MIGRATOR_DB_PASSWORD: ${UNEVENTFUL_MIGRATOR_DB_PASSWORD:?Generate migration role password}
+      UNEVENTFUL_APP_DB_PASSWORD: ${UNEVENTFUL_APP_DB_PASSWORD:?Generate app role password}
+    volumes:
+      - prodlike_postgres:/var/lib/postgresql/data
+    tmpfs:
+      - /var/run/postgresql:rw,noexec,nosuid,size=16m
+      - /tmp:rw,noexec,nosuid,size=64m
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    mem_limit: 768m
+    cpus: 1.5
+    networks: [application]
+
+  redis:
+    image: uneventful-redis:local
+    build:
+      context: .
+      dockerfile: infra/images/redis/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Generate REDIS_PASSWORD}
+      REDIS_MAX_CLIENTS: ${REDIS_MAX_CLIENTS:-256}
+    command:
+      - sh
+      - -c
+      - 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD" --maxclients "$$REDIS_MAX_CLIENTS"'
+    volumes:
+      - prodlike_redis:/data
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    healthcheck:
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli ping | grep -q PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+    cpus: 0.5
+    networks: [application]
+
+  migrate:
+    image: ${MIGRATOR_IMAGE:-uneventful-api-migrate:local}
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: migrate
+    restart: 'no'
+    read_only: true
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?Generate application database URL}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?Generate migration database URL}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 768m
+    cpus: 1.5
+    networks: [application]
+
+  seed:
+    image: uneventful-api-seed:local
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: seed
+    profiles: [test]
+    restart: 'no'
+    environment:
+      NODE_ENV: test
+      DATABASE_URL: ${DATABASE_URL:?Generate application database URL}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?Generate migration database URL}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [application]
+
+  api:
+    image: ${API_IMAGE:-uneventful-api:local}
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    read_only: true
+    environment:
+      NODE_ENV: production
+      PORT: '3001'
+      DATABASE_URL: ${DATABASE_URL:?Generate application database URL}
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+      DATABASE_POOL_IDLE_TIMEOUT_MS: ${DATABASE_POOL_IDLE_TIMEOUT_MS:-10000}
+      DATABASE_POOL_CONNECTION_TIMEOUT_MS: ${DATABASE_POOL_CONNECTION_TIMEOUT_MS:-5000}
+      REDIS_URL: ${REDIS_URL:?Generate password-protected Redis URL}
+      REDIS_MAX_CLIENTS: ${REDIS_MAX_CLIENTS:-256}
+      REDIS_CONNECT_TIMEOUT_MS: ${REDIS_CONNECT_TIMEOUT_MS:-5000}
+      REDIS_MAX_RETRIES_PER_REQUEST: ${REDIS_MAX_RETRIES_PER_REQUEST:-1}
+      OBJECT_STORAGE_BUCKET: ${OBJECT_STORAGE_BUCKET:?Set object-storage bucket}
+      OBJECT_STORAGE_REGION: ${OBJECT_STORAGE_REGION:?Set object-storage region}
+      OBJECT_STORAGE_ENDPOINT: ${OBJECT_STORAGE_ENDPOINT:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?Set Google OAuth client ID}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?Set Google OAuth client secret}
+      GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:?Set HTTPS Google callback URL}
+      UNIVERSITY_EMAIL_DOMAIN: ${UNIVERSITY_EMAIL_DOMAIN:?Set university email domain}
+      CAMPUS_TIME_ZONE: ${CAMPUS_TIME_ZONE:?Set campus time zone}
+      WEB_ORIGIN: ${WEB_ORIGIN:?Set HTTPS web origin}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:?Set trusted proxy hop count}
+      METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:?Generate a private metrics bearer token}
+      SESSION_SECRET: ${SESSION_SECRET:?Generate session secret}
+      JWT_PRIVATE_KEY_B64: ${JWT_PRIVATE_KEY_B64:?Set current JWT private key}
+      JWT_PUBLIC_KEY_B64: ${JWT_PUBLIC_KEY_B64:?Set current JWT public key}
+      JWT_KEY_ID: ${JWT_KEY_ID:?Set current JWT key ID}
+      JWT_PREVIOUS_KEY_ID: ${JWT_PREVIOUS_KEY_ID:-}
+      JWT_PREVIOUS_PUBLIC_KEY_B64: ${JWT_PREVIOUS_PUBLIC_KEY_B64:-}
+      TICKET_SIGNING_PRIVATE_KEY_B64: ${TICKET_SIGNING_PRIVATE_KEY_B64:?Set ticket signing private key}
+      TICKET_SIGNING_PUBLIC_KEY_B64: ${TICKET_SIGNING_PUBLIC_KEY_B64:?Set ticket signing public key}
+      TICKET_SIGNING_KEY_ID: ${TICKET_SIGNING_KEY_ID:?Set ticket signing key ID}
+      TICKET_SIGNING_PREVIOUS_KEY_ID: ${TICKET_SIGNING_PREVIOUS_KEY_ID:-}
+      TICKET_SIGNING_PREVIOUS_PUBLIC_KEY_B64: ${TICKET_SIGNING_PREVIOUS_PUBLIC_KEY_B64:-}
+      JWT_ISSUER: ${JWT_ISSUER:?Set HTTPS JWT issuer}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:?Set JWT audience}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-30}
+      NOTIFICATION_EMAIL_PROVIDER: ${NOTIFICATION_EMAIL_PROVIDER:?Set production email provider}
+      NOTIFICATION_EMAIL_API_KEY: ${NOTIFICATION_EMAIL_API_KEY:?Set email provider API key}
+      NOTIFICATION_EMAIL_FROM_ADDRESS: ${NOTIFICATION_EMAIL_FROM_ADDRESS:?Set verified sender}
+      NOTIFICATION_UNSUBSCRIBE_SECRET: ${NOTIFICATION_UNSUBSCRIBE_SECRET:?Generate unsubscribe secret}
+      WEB_PUSH_VAPID_PUBLIC_KEY: ${WEB_PUSH_VAPID_PUBLIC_KEY:?Set VAPID public key}
+      WEB_PUSH_VAPID_PRIVATE_KEY: ${WEB_PUSH_VAPID_PRIVATE_KEY:?Set VAPID private key}
+      WEB_PUSH_VAPID_SUBJECT: ${WEB_PUSH_VAPID_SUBJECT:?Set VAPID subject}
+      PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: ${PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64:?Set push encryption key}
+    ports:
+      - '127.0.0.1:${API_PORT:-3001}:3001'
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3001/api/v1/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 45s
+    mem_limit: 768m
+    cpus: 1.5
+    networks: [application]
+
+  web:
+    image: ${WEB_IMAGE:-uneventful-web:local}
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: runtime
+      args:
+        NEXT_PUBLIC_WEB_ORIGIN: ${NEXT_PUBLIC_WEB_ORIGIN:?Set public web origin}
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:?Set public API URL}
+    restart: unless-stopped
+    read_only: true
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      HOSTNAME: 0.0.0.0
+    ports:
+      - '127.0.0.1:${WEB_PORT:-3000}:3000'
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /app/apps/web/.next/cache:rw,noexec,nosuid,size=256m
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/login').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+    mem_limit: 512m
+    cpus: 1.0
+    networks: [application]
+
+networks:
+  application:
+    driver: bridge
+
+volumes:
+  prodlike_postgres:
+  prodlike_redis:

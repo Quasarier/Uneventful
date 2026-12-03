@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { ConfigService } from '@nestjs/config';
+import type { Environment } from '../config/environment';
 import {
   decryptPushSubscriptionField,
   encryptPushSubscriptionField,
   hashPushEndpoint,
+  PushSubscriptionCryptoService,
 } from './push-subscription-crypto';
 
 const encryptionKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
@@ -68,5 +71,25 @@ describe('push subscription encryption', () => {
     expect(hashPushEndpoint(endpoint)).not.toContain(endpoint);
     expect(decryptPushSubscriptionField(encrypted, encryptionKey)).toBe(endpoint);
     expect(decryptPushSubscriptionField('legacy-value', encryptionKey)).toBe('legacy-value');
+  });
+
+  it('reads with the previous key during rotation and encrypts new values with the current key', () => {
+    const previousKey = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=';
+    const currentKey = 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=';
+    const config = {
+      get: (name: string) =>
+        name === 'PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64'
+          ? currentKey
+          : name === 'PUSH_SUBSCRIPTION_PREVIOUS_ENCRYPTION_KEY_B64'
+            ? previousKey
+            : undefined,
+    } as ConfigService<Environment, true>;
+    const service = new PushSubscriptionCryptoService(config);
+    const previousCiphertext = encryptPushSubscriptionField('old-key-value', previousKey);
+
+    expect(service.decrypt(previousCiphertext)).toBe('old-key-value');
+    expect(decryptPushSubscriptionField(service.encrypt('new-key-value'), currentKey)).toBe(
+      'new-key-value',
+    );
   });
 });

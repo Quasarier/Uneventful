@@ -1,0 +1,7 @@
+{
+  "name": "@uneventful/migrator",
+  "private": true,
+  "dependencies": {
+    "prisma": "7.10.1"
+  }
+}

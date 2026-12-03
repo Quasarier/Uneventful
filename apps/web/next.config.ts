@@ -9,6 +9,8 @@ if (existsSync(workspaceEnv)) {
 }
 
 const nextConfig: NextConfig = {
+  output: process.platform === 'win32' ? undefined : 'standalone',
+  outputFileTracingRoot: resolve(process.cwd(), '../..'),
   poweredByHeader: false,
   async headers() {
     return [

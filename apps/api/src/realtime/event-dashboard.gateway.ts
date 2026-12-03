@@ -1,4 +1,4 @@
-import { Logger, OnModuleDestroy, UnauthorizedException } from '@nestjs/common';
+import { Inject, Logger, OnModuleDestroy, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   OnGatewayConnection,
@@ -19,6 +19,7 @@ import { EventDashboardRepository } from './event-dashboard.repository';
 import { MAX_REALTIME_MESSAGE_BYTES } from './realtime-io.adapter';
 import { REALTIME_CLIENT_EVENTS, REALTIME_SOCKET_EVENTS } from './realtime-events';
 import type { EventDashboardPublisher } from './event-dashboard.types';
+import { MetricsService } from '../observability/metrics.service';
 
 const MAX_CONNECTIONS_PER_USER = 3;
 const CONNECTION_LEASE_MS = 30_000;
@@ -33,6 +34,7 @@ const eventPayloadSchema = z.object({ eventId: z.string().uuid() }).strict();
 const revocationSchema = z.union([
   z.object({ familyId: z.string().uuid() }).strict(),
   z.object({ userId: z.string().uuid() }).strict(),
+  z.object({ all: z.literal(true) }).strict(),
 ]);
 
 interface DashboardSocketData {
@@ -83,6 +85,7 @@ export class EventDashboardGateway
     private readonly rateLimit: AuthRateLimitService,
     private readonly config: ConfigService<Environment, true>,
     private readonly repository: EventDashboardRepository,
+    @Inject(MetricsService) private readonly metrics: MetricsService,
   ) {}
 
   async afterInit(namespace: Namespace): Promise<void> {
@@ -99,7 +102,8 @@ export class EventDashboardGateway
     });
     try {
       const redisUrl = this.config.get('REDIS_URL', { infer: true });
-      const publisher = createClient({ url: redisUrl });
+      const connectTimeout = this.config.get('REDIS_CONNECT_TIMEOUT_MS', { infer: true });
+      const publisher = createClient({ url: redisUrl, socket: { connectTimeout } });
       const adapterSubscriber = publisher.duplicate();
       this.redisPublisher = publisher;
       this.redisAdapterSubscriber = adapterSubscriber;
@@ -107,7 +111,8 @@ export class EventDashboardGateway
       adapterSubscriber.on('error', () => this.logger.error('Socket.IO Redis subscriber error.'));
 
       const sessionSubscriber = new Redis(redisUrl, {
-        maxRetriesPerRequest: 1,
+        connectTimeout,
+        maxRetriesPerRequest: this.config.get('REDIS_MAX_RETRIES_PER_REQUEST', { infer: true }),
         retryStrategy: (attempt) => (attempt >= 3 ? null : Math.min(attempt * 250, 1_000)),
       });
       this.sessionSubscriber = sessionSubscriber;
@@ -150,6 +155,7 @@ export class EventDashboardGateway
   }
 
   handleConnection(socket: DashboardSocket): void {
+    this.metrics.recordSocketConnection(1);
     socket.data.expiryTimer = setTimeout(
       () => socket.disconnect(true),
       Math.max(0, socket.data.session.expiresAt - Date.now()),
@@ -181,6 +187,7 @@ export class EventDashboardGateway
       clearTimeout(socket.data.expiryTimer);
     }
     if (socket.data?.session) {
+      this.metrics.recordSocketConnection(-1);
       void this.rateLimit
         .releaseSocketConnection(socket.data.session.principal.id, socket.id)
         .catch(() => this.logger.error('Could not release a Socket.IO connection lease.'));
@@ -388,6 +395,7 @@ export class EventDashboardGateway
     }
     for (const socket of this.namespace.sockets.values() as IterableIterator<DashboardSocket>) {
       if (
+        ('all' in parsed.data && parsed.data.all) ||
         ('familyId' in parsed.data && socket.data.session.familyId === parsed.data.familyId) ||
         ('userId' in parsed.data && socket.data.session.principal.id === parsed.data.userId)
       ) {

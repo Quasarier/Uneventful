@@ -644,13 +644,20 @@ describe('privacy and data protection integration', () => {
 
       const reportResponse = {
         setHeader: vi.fn(),
+        getHeader: vi.fn(),
         status: vi.fn().mockReturnThis(),
         json: vi.fn(),
       };
       const reportHost = {
         switchToHttp: () => ({
           getResponse: () => reportResponse,
-          getRequest: () => ({ path: '/api/v1/test' }),
+          getRequest: () => ({
+            path: '/api/v1/test',
+            method: 'GET',
+            baseUrl: '/api/v1',
+            route: { path: '/test' },
+            correlationId: randomUUID(),
+          }),
         }),
       };
       new E2eHttpExceptionFilter().catch(

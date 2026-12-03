@@ -3,7 +3,7 @@ generator client {
   output              = "../generated/prisma"
   engineType          = "client"
   moduleFormat        = "cjs"
-  importFileExtension = "ts"
+  importFileExtension = "js"
 }
 
 datasource db {
