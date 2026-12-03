@@ -10,32 +10,14 @@ jobs:
   verify:
     name: Lint, type-check, test, and build
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065
-        env:
-          POSTGRES_DB: uneventful_ci
-          POSTGRES_USER: uneventful_ci_bootstrap
-          POSTGRES_PASSWORD: test-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U uneventful_ci_bootstrap -d uneventful_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redis:
-        image: redis:7.4-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - name: Build patched database service images
+        run: |
+          docker build --pull --file infra/images/postgres/Dockerfile --tag uneventful-postgres:ci .
+          docker build --pull --file infra/images/redis/Dockerfile --tag uneventful-redis:ci .
 
       - name: Verify workflow-referenced files are tracked
         run: node scripts/check-workflow-references.mjs
@@ -43,7 +25,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 10.7.1
+          version: 10.34.9
 
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -65,6 +47,7 @@ jobs:
           const values = {
             E2E_APP_DB_PASSWORD: randomBytes(24).toString('base64url'),
             E2E_MIGRATOR_DB_PASSWORD: randomBytes(24).toString('base64url'),
+            E2E_BOOTSTRAP_DB_PASSWORD: randomBytes(24).toString('base64url'),
             E2E_S3_ACCESS_KEY: `e2e${randomBytes(12).toString('hex')}`,
             E2E_S3_SECRET_KEY: randomBytes(32).toString('hex'),
             E2E_TEST_AUTH_BYPASS_SECRET: randomBytes(32).toString('base64url'),
@@ -80,10 +63,36 @@ jobs:
           }
           NODE
 
+      - name: Start patched PostgreSQL and Redis
+        env:
+          POSTGRES_PASSWORD: ${{ env.E2E_BOOTSTRAP_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          docker run --detach --rm --name uneventful-ci-postgres \
+            --publish 5432:5432 \
+            --env POSTGRES_DB=uneventful_ci \
+            --env POSTGRES_USER=uneventful_ci_bootstrap \
+            --env POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+            uneventful-postgres:ci
+          docker run --detach --rm --name uneventful-ci-redis \
+            --publish 6379:6379 \
+            uneventful-redis:ci redis-server --save '' --appendonly no
+          for attempt in {1..30}; do
+            if docker exec uneventful-ci-postgres pg_isready -U uneventful_ci_bootstrap -d uneventful_ci \
+              && docker exec uneventful-ci-redis redis-cli ping | grep -q PONG; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs --tail=100 uneventful-ci-postgres >&2 || true
+          docker logs --tail=100 uneventful-ci-redis >&2 || true
+          echo "Patched database services did not become ready." >&2
+          exit 1
+
       - name: Provision separate migration and application roles
         run: psql "$BOOTSTRAP_DATABASE_URL" -v ON_ERROR_STOP=1 -f apps/api/prisma/provision-roles.sql
         env:
-          BOOTSTRAP_DATABASE_URL: postgresql://uneventful_ci_bootstrap:test-only@localhost:5432/uneventful_ci
+          BOOTSTRAP_DATABASE_URL: postgresql://uneventful_ci_bootstrap:${{ env.E2E_BOOTSTRAP_DB_PASSWORD }}@localhost:5432/uneventful_ci
           UNEVENTFUL_MIGRATOR_DB_PASSWORD: ${{ env.E2E_MIGRATOR_DB_PASSWORD }}
           UNEVENTFUL_APP_DB_PASSWORD: ${{ env.E2E_APP_DB_PASSWORD }}
 
@@ -110,6 +119,9 @@ jobs:
           MIGRATION_DATABASE_URL: postgresql://uneventful_migrator:${{ env.E2E_MIGRATOR_DB_PASSWORD }}@localhost:5432/uneventful_ci?schema=public
           SHADOW_DATABASE_URL: postgresql://uneventful_migrator:${{ env.E2E_MIGRATOR_DB_PASSWORD }}@localhost:5432/uneventful_ci_shadow?schema=public
           PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: ${{ env.E2E_PUSH_SUBSCRIPTION_KEY_B64 }}
+          DATABASE_POOL_MAX: '10'
+          DATABASE_POOL_IDLE_TIMEOUT_MS: '10000'
+          DATABASE_POOL_CONNECTION_TIMEOUT_MS: '5000'
           NODE_ENV: test
 
       - name: Seed test data
@@ -220,6 +232,12 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ env.E2E_S3_ACCESS_KEY }}
           AWS_SECRET_ACCESS_KEY: ${{ env.E2E_S3_SECRET_KEY }}
           PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: ${{ env.E2E_PUSH_SUBSCRIPTION_KEY_B64 }}
+          DATABASE_POOL_MAX: '10'
+          DATABASE_POOL_IDLE_TIMEOUT_MS: '10000'
+          DATABASE_POOL_CONNECTION_TIMEOUT_MS: '5000'
+          REDIS_MAX_CLIENTS: '256'
+          REDIS_CONNECT_TIMEOUT_MS: '5000'
+          REDIS_MAX_RETRIES_PER_REQUEST: '1'
           E2E_TEST_AUTH_BYPASS: '1'
           E2E_TEST_AUTH_BYPASS_SECRET: ${{ env.E2E_TEST_AUTH_BYPASS_SECRET }}
           NODE_ENV: test
@@ -235,6 +253,12 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ env.E2E_S3_ACCESS_KEY }}
           AWS_SECRET_ACCESS_KEY: ${{ env.E2E_S3_SECRET_KEY }}
           PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: ${{ env.E2E_PUSH_SUBSCRIPTION_KEY_B64 }}
+          DATABASE_POOL_MAX: '10'
+          DATABASE_POOL_IDLE_TIMEOUT_MS: '10000'
+          DATABASE_POOL_CONNECTION_TIMEOUT_MS: '5000'
+          REDIS_MAX_CLIENTS: '256'
+          REDIS_CONNECT_TIMEOUT_MS: '5000'
+          REDIS_MAX_RETRIES_PER_REQUEST: '1'
           E2E_TEST_AUTH_BYPASS: '1'
           E2E_TEST_AUTH_BYPASS_SECRET: ${{ env.E2E_TEST_AUTH_BYPASS_SECRET }}
           NODE_ENV: test
@@ -248,6 +272,12 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ env.E2E_S3_ACCESS_KEY }}
           AWS_SECRET_ACCESS_KEY: ${{ env.E2E_S3_SECRET_KEY }}
           WEB_ORIGIN: http://localhost:3000
+          DATABASE_POOL_MAX: '10'
+          DATABASE_POOL_IDLE_TIMEOUT_MS: '10000'
+          DATABASE_POOL_CONNECTION_TIMEOUT_MS: '5000'
+          REDIS_MAX_CLIENTS: '256'
+          REDIS_CONNECT_TIMEOUT_MS: '5000'
+          REDIS_MAX_RETRIES_PER_REQUEST: '1'
           NODE_ENV: test
 
       - name: Full API PostgreSQL and Redis integration suite
@@ -289,7 +319,7 @@ jobs:
           ' "$results"
 
           # Raise this threshold whenever integration tests are added.
-          minimum_test_count=137
+          minimum_test_count=138
           if (( test_count < minimum_test_count )); then
             echo "The API integration suite ran $test_count tests; minimum is $minimum_test_count." >&2
             exit 1
@@ -472,6 +502,11 @@ jobs:
           fi
           echo "Production API refused startup with the E2E auth-bypass flag."
 
+      - name: Remove patched database test containers
+        if: always()
+        run: |
+          docker rm --force uneventful-ci-postgres uneventful-ci-redis 2>/dev/null || true
+
   gitleaks:
     name: gitleaks
     runs-on: ubuntu-latest
@@ -537,7 +572,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 10.7.1
+          version: 10.34.9
 
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -562,6 +597,73 @@ jobs:
           inventory="$RUNNER_TEMP/dependency-licenses.json"
           NODE_NO_WARNINGS=1 pnpm licenses list --json > "$inventory"
           node scripts/check-license-inventory.mjs "$inventory"
+
+  infrastructure:
+    name: Infrastructure hardening
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Verify workflow-referenced files are tracked
+        run: node scripts/check-workflow-references.mjs
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 10.34.9
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --verify-store-integrity
+
+      - name: Lint application and database Dockerfiles
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/repo:ro" \
+            --workdir /repo \
+            hadolint/hadolint@sha256:7aba693c1442eb31c0b015c129697cb3b6cb7da589d85c7562f9deb435a6657c \
+            /bin/hadolint \
+            apps/api/Dockerfile apps/web/Dockerfile \
+            infra/images/postgres/Dockerfile infra/images/redis/Dockerfile
+
+      - name: Validate S3 security templates
+        run: node scripts/validate-s3-templates.mjs
+
+      - name: Run production-like Compose and backup-restore smoke test
+        run: bash scripts/smoke-compose-prod-like.sh
+
+      - name: Scan API, migration and web images for High or Critical vulnerabilities
+        shell: bash
+        run: |
+          set -euo pipefail
+          images=(
+            uneventful-api:local
+            uneventful-api-migrate:local
+            uneventful-web:local
+            uneventful-postgres:local
+            uneventful-redis:local
+          )
+          cache="$RUNNER_TEMP/trivy-cache"
+          mkdir -p "$cache"
+          for image in "${images[@]}"; do
+            docker run --rm \
+              --volume /var/run/docker.sock:/var/run/docker.sock \
+              --volume "$cache:/root/.cache/" \
+              aquasec/trivy@sha256:029e990b328d149bf0a9ffe355919041e1f86192db2df47e217f8a36dd42ceac \
+              image --cache-dir /root/.cache/trivy \
+              --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 \
+              --no-progress "$image"
+          done
 
   semgrep:
     name: semgrep
@@ -613,7 +715,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 10.7.1
+          version: 10.34.9
 
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
