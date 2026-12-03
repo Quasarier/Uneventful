@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import webPush from 'web-push';
 import { validateEnvironment } from './environment';
+
+const jwtKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const ticketKeys = generateKeyPairSync('ed25519');
+const vapidKeys = webPush.generateVAPIDKeys();
+
+function makeDatabaseUrl(username: string, password: string): string {
+  const url = new URL('postgresql://db:5432/uneventful');
+  url.username = username;
+  url.password = password;
+  return url.toString();
+}
 
 const validEnvironment = {
   NODE_ENV: 'test',
@@ -26,11 +39,72 @@ const validEnvironment = {
   REFRESH_TOKEN_TTL_DAYS: '30',
 };
 
+const validProductionEnvironment = {
+  ...validEnvironment,
+  NODE_ENV: 'production',
+  TRUST_PROXY_HOPS: '1',
+  DATABASE_URL: makeDatabaseUrl('uneventful_app', randomBytes(32).toString('hex')),
+  REDIS_URL: `redis://:${randomBytes(32).toString('hex')}@redis:6379`,
+  GOOGLE_CLIENT_SECRET: randomBytes(32).toString('base64url'),
+  GOOGLE_CALLBACK_URL: 'https://api.example.edu/api/v1/auth/google/callback',
+  WEB_ORIGIN: 'https://campus.example.edu',
+  JWT_ISSUER: 'https://api.example.edu',
+  SESSION_SECRET: randomBytes(32).toString('base64url'),
+  JWT_PRIVATE_KEY_B64: Buffer.from(
+    jwtKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  ).toString('base64'),
+  JWT_PUBLIC_KEY_B64: Buffer.from(
+    jwtKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+  ).toString('base64'),
+  TICKET_SIGNING_PRIVATE_KEY_B64: Buffer.from(
+    ticketKeys.privateKey.export({ type: 'pkcs8', format: 'der' }),
+  ).toString('base64'),
+  TICKET_SIGNING_PUBLIC_KEY_B64: Buffer.from(
+    ticketKeys.publicKey.export({ type: 'spki', format: 'der' }),
+  ).toString('base64'),
+  NOTIFICATION_EMAIL_PROVIDER: 'resend',
+  NOTIFICATION_EMAIL_API_KEY: randomBytes(32).toString('base64url'),
+  NOTIFICATION_EMAIL_FROM_ADDRESS: 'notifications@example.edu',
+  NOTIFICATION_UNSUBSCRIBE_SECRET: randomBytes(32).toString('base64url'),
+  WEB_PUSH_VAPID_PUBLIC_KEY: vapidKeys.publicKey,
+  WEB_PUSH_VAPID_PRIVATE_KEY: vapidKeys.privateKey,
+  WEB_PUSH_VAPID_SUBJECT: 'mailto:security@example.edu',
+  PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: randomBytes(32).toString('base64'),
+  METRICS_BEARER_TOKEN: randomBytes(32).toString('base64url'),
+};
+
 describe('validateEnvironment', () => {
   it('parses valid configuration and coerces the port', () => {
     expect(validateEnvironment(validEnvironment).PORT).toBe(3001);
     expect(validateEnvironment(validEnvironment).RSVP_RATE_LIMIT_PER_MINUTE).toBe(10);
     expect(validateEnvironment(validEnvironment).CHECKIN_RATE_LIMIT_PER_MINUTE).toBe(120);
+  });
+
+  it('accepts a distinct previous push encryption key and rejects reuse of the current key', () => {
+    const currentKey = randomBytes(32).toString('base64');
+    const previousKey = randomBytes(32).toString('base64');
+    expect(
+      validateEnvironment({
+        ...validProductionEnvironment,
+        PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: currentKey,
+        PUSH_SUBSCRIPTION_PREVIOUS_ENCRYPTION_KEY_B64: previousKey,
+      }).PUSH_SUBSCRIPTION_PREVIOUS_ENCRYPTION_KEY_B64,
+    ).toBe(previousKey);
+
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: currentKey,
+        PUSH_SUBSCRIPTION_PREVIOUS_ENCRYPTION_KEY_B64: currentKey,
+      }),
+    ).toThrow(/PUSH_SUBSCRIPTION_PREVIOUS_ENCRYPTION_KEY_B64/);
+
+    expect(() =>
+      validateEnvironment({
+        ...validEnvironment,
+        PUSH_SUBSCRIPTION_PREVIOUS_ENCRYPTION_KEY_B64: previousKey,
+      }),
+    ).toThrow(/PUSH_SUBSCRIPTION_PREVIOUS_ENCRYPTION_KEY_B64/);
   });
 
   it('fails when required keys are missing', () => {
@@ -63,6 +137,7 @@ describe('validateEnvironment', () => {
       validateEnvironment({
         ...validEnvironment,
         NODE_ENV: 'production',
+        TRUST_PROXY_HOPS: '0',
       }),
     ).toThrow(/GOOGLE_CALLBACK_URL, WEB_ORIGIN/);
   });
@@ -73,6 +148,7 @@ describe('validateEnvironment', () => {
       validateEnvironment({
         ...validEnvironment,
         NODE_ENV: 'production',
+        TRUST_PROXY_HOPS: '0',
         GOOGLE_CALLBACK_URL: 'https://api.example.edu/api/v1/auth/google/callback',
         WEB_ORIGIN: 'https://campus.example.edu',
         JWT_ISSUER: 'https://api.example.edu',
@@ -87,6 +163,21 @@ describe('validateEnvironment', () => {
     expect(message).toContain('WEB_PUSH_VAPID_PUBLIC_KEY');
     expect(message).toContain('PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64');
     expect(message).not.toContain('test-session-secret');
+  });
+
+  it('requires a strong bearer token for the private metrics endpoint in production', () => {
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        METRICS_BEARER_TOKEN: undefined,
+      }),
+    ).toThrow(/METRICS_BEARER_TOKEN/);
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        METRICS_BEARER_TOKEN: 'short',
+      }),
+    ).toThrow(/METRICS_BEARER_TOKEN/);
   });
 
   it('requires Resend credentials when the real email adapter is selected', () => {
@@ -158,6 +249,154 @@ describe('validateEnvironment', () => {
     expect(validateEnvironment(validEnvironment).TRUST_PROXY_HOPS).toBe(0);
   });
 
+  it('refuses production when TRUST_PROXY_HOPS is unset', () => {
+    expect(() =>
+      validateEnvironment({ ...validProductionEnvironment, TRUST_PROXY_HOPS: undefined }),
+    ).toThrow(/TRUST_PROXY_HOPS/);
+  });
+
+  it('refuses the migration database role and passwordless Redis in production', () => {
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        DATABASE_URL: validProductionEnvironment.DATABASE_URL.replace(
+          'uneventful_app',
+          'uneventful_migrator',
+        ),
+      }),
+    ).toThrow(/DATABASE_URL/);
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        REDIS_URL: 'redis://redis:6379',
+      }),
+    ).toThrow(/REDIS_URL/);
+  });
+
+  it.each(['E2E_TEST_AUTH_BYPASS', 'TEST_DATABASE_URL', 'RSVP_LOAD_TIMING'])(
+    'refuses production when test-only flag %s is set',
+    (flag) => {
+      expect(() =>
+        validateEnvironment({
+          ...validProductionEnvironment,
+          [flag]: '1',
+        }),
+      ).toThrow(flag);
+    },
+  );
+
+  it.each([
+    ['SESSION_SECRET', 'short'],
+    ['JWT_PRIVATE_KEY_B64', 'short'],
+    ['JWT_PUBLIC_KEY_B64', 'short'],
+    ['TICKET_SIGNING_PRIVATE_KEY_B64', 'short'],
+    ['TICKET_SIGNING_PUBLIC_KEY_B64', 'short'],
+    ['GOOGLE_CLIENT_SECRET', 'short'],
+    ['NOTIFICATION_UNSUBSCRIBE_SECRET', 'short'],
+    ['NOTIFICATION_EMAIL_API_KEY', 'short'],
+    ['WEB_PUSH_VAPID_PRIVATE_KEY', 'short'],
+    ['PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64', 'short'],
+    ['PUSH_SUBSCRIPTION_PREVIOUS_ENCRYPTION_KEY_B64', 'short'],
+    ['METRICS_BEARER_TOKEN', 'short'],
+  ])('refuses production when secret %s is shorter than its minimum', (key, value) => {
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        [key]: value,
+      }),
+    ).toThrow(key);
+  });
+
+  it.each([
+    'SESSION_SECRET',
+    'JWT_PRIVATE_KEY_B64',
+    'JWT_PUBLIC_KEY_B64',
+    'TICKET_SIGNING_PRIVATE_KEY_B64',
+    'TICKET_SIGNING_PUBLIC_KEY_B64',
+    'GOOGLE_CLIENT_SECRET',
+    'NOTIFICATION_UNSUBSCRIBE_SECRET',
+    'NOTIFICATION_EMAIL_API_KEY',
+    'WEB_PUSH_VAPID_PRIVATE_KEY',
+    'PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64',
+    'METRICS_BEARER_TOKEN',
+  ])('refuses an example placeholder in production secret %s', (key) => {
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        [key]: 'replace-this-placeholder',
+      }),
+    ).toThrow(key);
+  });
+
+  it.each([
+    ['DATABASE_URL', makeDatabaseUrl('uneventful_app', 'short')],
+    ['REDIS_URL', 'redis://:short@redis:6379'],
+  ])('refuses a short production %s password', (key, value) => {
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        [key]: value,
+      }),
+    ).toThrow(key);
+  });
+
+  it.each([
+    ['DATABASE_URL', makeDatabaseUrl('uneventful_app', 'replace-this-local-application-password')],
+    ['REDIS_URL', 'redis://:replace-this-local-redis-password@redis:6379'],
+  ])('refuses a placeholder production %s password', (key, value) => {
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        [key]: value,
+      }),
+    ).toThrow(key);
+  });
+
+  it('refuses production with a test auth bypass flag set', () => {
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        E2E_TEST_AUTH_BYPASS: '0',
+      }),
+    ).toThrow(/E2E_TEST_AUTH_BYPASS/);
+  });
+
+  it('rejects short secrets and sample placeholders in production', () => {
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        GOOGLE_CLIENT_SECRET: 'too-short',
+      }),
+    ).toThrow(/GOOGLE_CLIENT_SECRET/);
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        SESSION_SECRET: 'replace-this-local-session-secret',
+      }),
+    ).toThrow(/SESSION_SECRET/);
+  });
+
+  it('accepts properly provisioned production configuration', () => {
+    expect(validateEnvironment(validProductionEnvironment).DATABASE_POOL_MAX).toBe(10);
+  });
+
+  it('bounds database pool and Redis connection settings', () => {
+    expect(validateEnvironment(validEnvironment)).toMatchObject({
+      DATABASE_POOL_MAX: 10,
+      DATABASE_POOL_IDLE_TIMEOUT_MS: 10_000,
+      DATABASE_POOL_CONNECTION_TIMEOUT_MS: 5_000,
+      REDIS_MAX_CLIENTS: 256,
+      REDIS_CONNECT_TIMEOUT_MS: 5_000,
+      REDIS_MAX_RETRIES_PER_REQUEST: 1,
+    });
+    expect(() => validateEnvironment({ ...validEnvironment, DATABASE_POOL_MAX: '101' })).toThrow(
+      /DATABASE_POOL_MAX/,
+    );
+    expect(() => validateEnvironment({ ...validEnvironment, REDIS_MAX_CLIENTS: '9' })).toThrow(
+      /REDIS_MAX_CLIENTS/,
+    );
+  });
+
   it('defaults the anonymous IP limit above the authenticated-user limit', () => {
     expect(validateEnvironment(validEnvironment).ANONYMOUS_RATE_LIMIT_PER_MINUTE).toBe(1200);
     expect(
@@ -210,6 +449,21 @@ describe('validateEnvironment', () => {
         JWT_PREVIOUS_KEY_ID: 'previous-key',
       }),
     ).toThrow(/JWT_PREVIOUS_KEY_ID/);
+  });
+
+  it('treats empty optional rotation values as unset', () => {
+    const config = validateEnvironment({
+      ...validEnvironment,
+      JWT_PREVIOUS_KEY_ID: '',
+      JWT_PREVIOUS_PUBLIC_KEY_B64: '',
+      TICKET_SIGNING_PREVIOUS_KEY_ID: '',
+      TICKET_SIGNING_PREVIOUS_PUBLIC_KEY_B64: '',
+    });
+
+    expect(config.JWT_PREVIOUS_KEY_ID).toBeUndefined();
+    expect(config.JWT_PREVIOUS_PUBLIC_KEY_B64).toBeUndefined();
+    expect(config.TICKET_SIGNING_PREVIOUS_KEY_ID).toBeUndefined();
+    expect(config.TICKET_SIGNING_PREVIOUS_PUBLIC_KEY_B64).toBeUndefined();
   });
 
   it('rejects duplicate current and previous JWT key IDs', () => {
