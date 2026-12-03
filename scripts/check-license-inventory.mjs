@@ -42,10 +42,8 @@ const unreviewed = expressions.filter((expression) => {
   const reviewedPackages = reviewedPackagesByExpression.get(expression);
   if (!reviewedPackages) return true;
   const installedPackages = inventory[expression].map((pkg) => pkg.name).sort();
-  const expectedPackages = [...reviewedPackages].sort();
   return (
-    installedPackages.length !== expectedPackages.length ||
-    installedPackages.some((name, index) => name !== expectedPackages[index])
+    installedPackages.length === 0 || installedPackages.some((name) => !reviewedPackages.has(name))
   );
 });
 

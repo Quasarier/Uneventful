@@ -170,9 +170,11 @@ run_local_zap_scans() {
   echo "Starting the E2E API for the local ZAP scans..."
   (
     cd "$REPO_ROOT/apps/api"
+    # Active ZAP requests should reach validation, not exhaust the shared IP limit.
     exec env \
       E2E_TEST_AUTH_BYPASS=1 \
       E2E_TEST_AUTH_BYPASS_SECRET="$api_secret" \
+      ANONYMOUS_RATE_LIMIT_PER_MINUTE=10000 \
       CAMPUS_TIME_ZONE=America/New_York \
       NODE_ENV=test \
       PORT=3001 \
@@ -301,6 +303,7 @@ echo "Verifying full-SHA pins for all GitHub Actions..."
 node scripts/check-pinned-actions.mjs
 
 echo "Reviewing installed dependency licenses..."
+node --test scripts/check-license-inventory.test.mjs
 NODE_NO_WARNINGS=1 run_pnpm licenses list --json > "$LICENSE_RESULTS"
 node scripts/check-license-inventory.mjs "$LICENSE_RESULTS"
 

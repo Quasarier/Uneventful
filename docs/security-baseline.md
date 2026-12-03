@@ -375,7 +375,8 @@ redistribution obligations before distributing that package.
 ### Licence review
 
 The narrowly scoped LGPL inventory exception covers only
-`@img/sharp-libvips-linux-x64` and `@img/sharp-libvips-linuxmusl-x64`. These are
+`@img/sharp-libvips-linux-x64` and `@img/sharp-libvips-linuxmusl-x64`; an
+inventory may contain either package or both, depending on platform. These are
 unmodified, server-side, dynamically linked binaries; their LGPL notices are
 retained. This exception does not approve other packages under the LGPL
 expression. The LGPL notice and distribution obligations must be reviewed by
