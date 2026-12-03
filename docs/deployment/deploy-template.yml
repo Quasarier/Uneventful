@@ -1,0 +1,123 @@
+name: Disabled production deployment template
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_deployment:
+        description: Confirm deployment to the protected production environment
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Build, smoke-check and deploy immutable images
+    if: ${{ inputs.confirm_deployment && vars.ENABLE_PRODUCTION_DEPLOY == 'true' }}
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 10.7.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --verify-store-integrity
+
+      - name: Verify workflow-referenced files are tracked
+        run: node scripts/check-workflow-references.mjs
+
+      - name: Build immutable API, migration and web images
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          repository="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          api_image="ghcr.io/$repository/api:$GITHUB_SHA"
+          migrator_image="ghcr.io/$repository/api-migrator:$GITHUB_SHA"
+          web_image="ghcr.io/$repository/web:$GITHUB_SHA"
+          cleanup() {
+            docker logout ghcr.io >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker build --pull --target runtime --file apps/api/Dockerfile --tag "$api_image" .
+          docker build --pull --target migrate --file apps/api/Dockerfile --tag "$migrator_image" .
+          docker build --pull --target runtime --file apps/web/Dockerfile \
+            --build-arg NEXT_PUBLIC_WEB_ORIGIN=https://campus.example.edu \
+            --build-arg NEXT_PUBLIC_API_BASE_URL=https://api.example.edu/api/v1 \
+            --tag "$web_image" .
+          docker push "$api_image"
+          docker push "$migrator_image"
+          docker push "$web_image"
+
+      - name: Run production-like smoke checks
+        run: bash scripts/smoke-compose-prod-like.sh
+
+      - name: Configure pinned SSH host verification
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.PRODUCTION_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.PRODUCTION_DEPLOY_USER }}
+          DEPLOY_DIRECTORY: ${{ vars.PRODUCTION_DEPLOY_DIRECTORY }}
+          DEPLOY_PRIVATE_KEY: ${{ secrets.PRODUCTION_DEPLOY_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.PRODUCTION_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          if [[ ! "$DEPLOY_HOST" =~ ^[a-zA-Z0-9.-]+$ ||
+                ! "$DEPLOY_USER" =~ ^[a-zA-Z0-9._-]+$ ||
+                ! "$DEPLOY_DIRECTORY" =~ ^/[a-zA-Z0-9._/-]+$ ||
+                -z "$DEPLOY_PRIVATE_KEY" || -z "$DEPLOY_KNOWN_HOSTS" ]]; then
+            echo "Production SSH settings are missing or invalid." >&2
+            exit 1
+          fi
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          eval "$(ssh-agent -s)" >/dev/null
+          printf '%s\n' "$DEPLOY_PRIVATE_KEY" | ssh-add - >/dev/null
+          printf '%s\n' "$DEPLOY_HOST" "$DEPLOY_USER" "$DEPLOY_DIRECTORY" >> "$GITHUB_ENV"
+          echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
+          echo "SSH_AGENT_PID=$SSH_AGENT_PID" >> "$GITHUB_ENV"
+
+      - name: Deploy and automatically roll back on failed health checks
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.PRODUCTION_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.PRODUCTION_DEPLOY_USER }}
+          DEPLOY_DIRECTORY: ${{ vars.PRODUCTION_DEPLOY_DIRECTORY }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          repository="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          api_image="ghcr.io/$repository/api:$GITHUB_SHA"
+          migrator_image="ghcr.io/$repository/api-migrator:$GITHUB_SHA"
+          web_image="ghcr.io/$repository/web:$GITHUB_SHA"
+          printf -v remote_args '%q ' "$GITHUB_SHA" "$api_image" "$migrator_image" "$web_image" "$DEPLOY_DIRECTORY"
+          ssh -T \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -s -- $remote_args" < scripts/deploy-compose-remote.sh
