@@ -3,6 +3,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient, type Prisma } from '../generated/prisma/client';
 import { createClient } from 'redis';
 import { validateEnvironment } from '../src/config/environment';
+import { getDatabaseTlsOptions } from '../src/database/prisma.service';
+import { getRedisCaCertificate, loadTlsCaCertificate } from '../src/config/tls-ca';
 import { SESSION_REVOCATION_CHANNEL } from '../src/auth/auth-rate-limit.service';
 
 interface RevocationTransaction {
@@ -92,6 +94,15 @@ export async function revokeAllSessions(
 async function main(): Promise<void> {
   loadDotenv();
   const environment = validateEnvironment(process.env);
+  const databaseCa =
+    environment.NODE_ENV === 'production'
+      ? loadTlsCaCertificate(environment.DATABASE_TLS_CA_CERT_PATH, 'DATABASE_TLS_CA_CERT_PATH')
+      : undefined;
+  const redisCa =
+    environment.NODE_ENV === 'production'
+      ? loadTlsCaCertificate(environment.REDIS_TLS_CA_CERT_PATH, 'REDIS_TLS_CA_CERT_PATH')
+      : undefined;
+  const redisTls = getRedisCaCertificate(environment.REDIS_URL, environment.NODE_ENV, redisCa);
   assertForceLogoutInvocation(
     process.argv.slice(2),
     environment.DATABASE_URL,
@@ -101,12 +112,20 @@ async function main(): Promise<void> {
   const prisma = new PrismaClient({
     adapter: new PrismaPg({
       connectionString: environment.DATABASE_URL,
+      ssl: getDatabaseTlsOptions(environment.NODE_ENV, databaseCa),
       max: 1,
       idleTimeoutMillis: environment.DATABASE_POOL_IDLE_TIMEOUT_MS,
       connectionTimeoutMillis: environment.DATABASE_POOL_CONNECTION_TIMEOUT_MS,
     }),
   });
-  const redis = createClient({ url: environment.REDIS_URL });
+  const redis = createClient({
+    url: environment.REDIS_URL,
+    socket: {
+      ...(new URL(environment.REDIS_URL).protocol === 'rediss:'
+        ? { tls: true, rejectUnauthorized: true, ...(redisTls ? { ca: redisTls } : {}) }
+        : {}),
+    },
+  });
   try {
     await redis.connect();
     await redis.ping();

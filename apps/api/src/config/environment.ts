@@ -42,6 +42,7 @@ const environmentSchema = z
     NODE_ENV: z.enum(['development', 'test', 'production']),
     PORT: z.coerce.number().int().min(1).max(65535),
     DATABASE_URL: z.string().url(),
+    DATABASE_TLS_CA_CERT_PATH: z.string().min(1).optional(),
     DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
     DATABASE_POOL_IDLE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(10_000),
     DATABASE_POOL_CONNECTION_TIMEOUT_MS: z.coerce
@@ -66,6 +67,7 @@ const environmentSchema = z
           !url.hash
         );
       }, 'Must use redis or rediss with an optional numeric database path'),
+    REDIS_TLS_CA_CERT_PATH: z.string().min(1).optional(),
     REDIS_MAX_CLIENTS: z.coerce.number().int().min(10).max(10_000).default(256),
     REDIS_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(250).max(60_000).default(5_000),
     REDIS_MAX_RETRIES_PER_REQUEST: z.coerce.number().int().min(0).max(10).default(1),
@@ -289,6 +291,39 @@ const environmentSchema = z
 
     const databaseUrl = new URL(environment.DATABASE_URL);
     const redisUrl = new URL(environment.REDIS_URL);
+    if (!environment.DATABASE_TLS_CA_CERT_PATH) {
+      context.addIssue({
+        code: 'custom',
+        path: ['DATABASE_TLS_CA_CERT_PATH'],
+        message: 'Production requires a PostgreSQL CA certificate bundle path',
+      });
+    }
+    if (
+      databaseUrl.searchParams.get('sslmode') !== 'verify-full' ||
+      databaseUrl.searchParams.get('sslrootcert') !== environment.DATABASE_TLS_CA_CERT_PATH
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['DATABASE_URL'],
+        message:
+          'Production database URL must use sslmode=verify-full and the configured CA certificate path',
+      });
+    }
+    if (redisUrl.protocol !== 'rediss:') {
+      context.addIssue({
+        code: 'custom',
+        path: ['REDIS_URL'],
+        message: 'Production Redis URL must use verified TLS with rediss',
+      });
+    }
+    if (!environment.REDIS_TLS_CA_CERT_PATH) {
+      context.addIssue({
+        code: 'custom',
+        path: ['REDIS_TLS_CA_CERT_PATH'],
+        message: 'Production requires a Redis CA certificate bundle path',
+      });
+    }
+
     const productionSecrets: Array<[string, string | undefined, number]> = [
       ['SESSION_SECRET', environment.SESSION_SECRET, 32],
       ['JWT_PRIVATE_KEY_B64', environment.JWT_PRIVATE_KEY_B64, 128],

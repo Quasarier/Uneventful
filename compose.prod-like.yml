@@ -12,8 +12,20 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Generate POSTGRES_PASSWORD}
       UNEVENTFUL_MIGRATOR_DB_PASSWORD: ${UNEVENTFUL_MIGRATOR_DB_PASSWORD:?Generate migration role password}
       UNEVENTFUL_APP_DB_PASSWORD: ${UNEVENTFUL_APP_DB_PASSWORD:?Generate app role password}
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/postgres-tls/postgres.crt
+      - -c
+      - ssl_key_file=/run/postgres-tls/postgres.key
+      - -c
+      - hba_file=/run/postgres-tls/pg_hba.conf
     volumes:
       - prodlike_postgres:/var/lib/postgresql/data
+      - prodlike_postgres_tls:/run/postgres-tls:ro
+      - ${TLS_CA_DIR:?Set read-only directory containing database and Redis CA bundles}:/run/uneventful-tls:ro
     tmpfs:
       - /var/run/postgresql:rw,noexec,nosuid,size=16m
       - /tmp:rw,noexec,nosuid,size=64m
@@ -40,13 +52,18 @@ services:
     command:
       - sh
       - -c
-      - 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD" --maxclients "$$REDIS_MAX_CLIENTS"'
+      - 'exec redis-server --port 0 --tls-port 6379 --tls-cert-file /run/redis-tls/redis.crt --tls-key-file /run/redis-tls/redis.key --tls-ca-cert-file /run/redis-tls/redis-ca.pem --tls-auth-clients no --appendonly yes --requirepass "$$REDIS_PASSWORD" --maxclients "$$REDIS_MAX_CLIENTS"'
     volumes:
       - prodlike_redis:/data
+      - prodlike_redis_tls:/run/redis-tls:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m
     healthcheck:
-      test: ['CMD-SHELL', 'REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli ping | grep -q PONG']
+      test:
+        [
+          'CMD-SHELL',
+          'REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli --tls --cacert /run/redis-tls/redis-ca.pem -h 127.0.0.1 -p 6379 ping | grep -q PONG',
+        ]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -66,6 +83,9 @@ services:
       NODE_ENV: production
       DATABASE_URL: ${DATABASE_URL:?Generate application database URL}
       MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?Generate migration database URL}
+      DATABASE_TLS_CA_CERT_PATH: /run/uneventful-tls/postgres-ca.pem
+    volumes:
+      - ${TLS_CA_DIR:?Set read-only directory containing database and Redis CA bundles}:/run/uneventful-tls:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=128m
     depends_on:
@@ -87,6 +107,8 @@ services:
       NODE_ENV: test
       DATABASE_URL: ${DATABASE_URL:?Generate application database URL}
       MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?Generate migration database URL}
+    volumes:
+      - ${TLS_CA_DIR:?Set read-only directory containing database and Redis CA bundles}:/run/uneventful-tls:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -104,10 +126,12 @@ services:
       NODE_ENV: production
       PORT: '3001'
       DATABASE_URL: ${DATABASE_URL:?Generate application database URL}
+      DATABASE_TLS_CA_CERT_PATH: /run/uneventful-tls/postgres-ca.pem
       DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
       DATABASE_POOL_IDLE_TIMEOUT_MS: ${DATABASE_POOL_IDLE_TIMEOUT_MS:-10000}
       DATABASE_POOL_CONNECTION_TIMEOUT_MS: ${DATABASE_POOL_CONNECTION_TIMEOUT_MS:-5000}
       REDIS_URL: ${REDIS_URL:?Generate password-protected Redis URL}
+      REDIS_TLS_CA_CERT_PATH: /run/uneventful-tls/redis-ca.pem
       REDIS_MAX_CLIENTS: ${REDIS_MAX_CLIENTS:-256}
       REDIS_CONNECT_TIMEOUT_MS: ${REDIS_CONNECT_TIMEOUT_MS:-5000}
       REDIS_MAX_RETRIES_PER_REQUEST: ${REDIS_MAX_RETRIES_PER_REQUEST:-1}
@@ -144,6 +168,8 @@ services:
       WEB_PUSH_VAPID_PRIVATE_KEY: ${WEB_PUSH_VAPID_PRIVATE_KEY:?Set VAPID private key}
       WEB_PUSH_VAPID_SUBJECT: ${WEB_PUSH_VAPID_SUBJECT:?Set VAPID subject}
       PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64: ${PUSH_SUBSCRIPTION_ENCRYPTION_KEY_B64:?Set push encryption key}
+    volumes:
+      - ${TLS_CA_DIR:?Set read-only directory containing database and Redis CA bundles}:/run/uneventful-tls:ro
     ports:
       - '127.0.0.1:${API_PORT:-3001}:3001'
     tmpfs:
@@ -215,3 +241,7 @@ networks:
 volumes:
   prodlike_postgres:
   prodlike_redis:
+  prodlike_postgres_tls:
+    name: ${POSTGRES_TLS_VOLUME_NAME:?Generate POSTGRES_TLS_VOLUME_NAME}
+  prodlike_redis_tls:
+    name: ${REDIS_TLS_VOLUME_NAME:?Generate REDIS_TLS_VOLUME_NAME}

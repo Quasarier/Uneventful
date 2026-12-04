@@ -5,6 +5,8 @@ RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
-    && rm -f /usr/local/bin/gosu
+    && rm -f /usr/local/bin/gosu \
+    && mkdir -p /run/postgres-tls \
+    && chown postgres:postgres /run/postgres-tls
 
 USER postgres
