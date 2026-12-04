@@ -1,7 +1,12 @@
 import { config as loadDotenv } from 'dotenv';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
-import { pushSubscriptionEncryptionKeySchema } from '../src/config/environment';
+import {
+  pushSubscriptionEncryptionKeySchema,
+  validateEnvironment,
+} from '../src/config/environment';
+import { getDatabaseTlsOptions } from '../src/database/prisma.service';
+import { loadTlsCaCertificate } from '../src/config/tls-ca';
 import { reencryptPushSubscriptions } from '../src/notifications/push-subscription-migration';
 import { z } from 'zod';
 
@@ -14,7 +19,8 @@ async function main(): Promise<void> {
   if (args.includes('--dry-run') && args.includes('--apply')) {
     throw new Error('Choose either --dry-run or --apply.');
   }
-  const databaseUrl = z.string().url().parse(process.env.DATABASE_URL);
+  const environment = validateEnvironment(process.env);
+  const databaseUrl = z.string().url().parse(environment.DATABASE_URL);
   const oldKey = pushSubscriptionEncryptionKeySchema.parse(
     process.env.PUSH_SUBSCRIPTION_OLD_ENCRYPTION_KEY_B64,
   );
@@ -22,8 +28,16 @@ async function main(): Promise<void> {
     process.env.PUSH_SUBSCRIPTION_NEW_ENCRYPTION_KEY_B64,
   );
   const dryRun = !args.includes('--apply');
+  const databaseCa =
+    environment.NODE_ENV === 'production'
+      ? loadTlsCaCertificate(environment.DATABASE_TLS_CA_CERT_PATH, 'DATABASE_TLS_CA_CERT_PATH')
+      : undefined;
   const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: databaseUrl, max: 1 }),
+    adapter: new PrismaPg({
+      connectionString: databaseUrl,
+      ssl: getDatabaseTlsOptions(environment.NODE_ENV, databaseCa),
+      max: 1,
+    }),
   });
   try {
     const count = await reencryptPushSubscriptions(prisma, oldKey, newKey, dryRun);
