@@ -49,6 +49,33 @@ test runs with zero trusted hops and proves that changing `X-Forwarded-For`
 cannot change `req.ip` or evade the per-IP limiter. Deployment smoke checks do
 not replace an origin-firewall verification.
 
+## Managed data-store TLS
+
+Production PostgreSQL and Redis endpoints must verify their server
+certificates. Obtain the provider CA bundles from its authenticated control
+plane or official endpoint and verify the published fingerprints out of band.
+Mount the PostgreSQL bundle read-only at
+`/run/uneventful-tls/postgres-ca.pem` and set
+`DATABASE_TLS_CA_CERT_PATH` to that path. `DATABASE_URL` and
+`MIGRATION_DATABASE_URL` must both specify `sslmode=verify-full` and
+`sslrootcert=/run/uneventful-tls/postgres-ca.pem`; use the provider DNS name
+covered by the certificate. Migration and backup/restore jobs need the same
+read-only mount. The application and migration clients reject missing or
+invalid CA bundles.
+
+Mount the managed Redis CA bundle read-only at
+`/run/uneventful-tls/redis-ca.pem`, set `REDIS_TLS_CA_CERT_PATH` to that path,
+and use the provider's `rediss://` endpoint. Do not use a TLS bypass or turn
+off certificate verification.
+
+Rotate either CA with an overlap: distribute a bundle containing old and new
+CA certificates to every dependent workload, verify connections, rotate the
+provider endpoint certificate, then remove the old CA only after the provider
+confirms it is no longer served. Keep the previous bundle available for
+rollback. The local Compose smoke instead creates an ephemeral CA and server
+certificates in a temporary directory, never commits them, and checks both
+data stores over TLS.
+
 ## Connection capacity and timeouts
 
 The API validates PostgreSQL pool size and idle/connect timeouts, plus the
