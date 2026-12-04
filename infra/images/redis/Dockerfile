@@ -4,6 +4,8 @@ USER root
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /run/redis-tls \
+    && chown redis:redis /run/redis-tls
 
 USER redis

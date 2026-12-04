@@ -32,6 +32,11 @@ if [ -d /mnt/c ] && [[ "$temporary_root" =~ ^/([A-Za-z])/(.*)$ ]]; then
 fi
 temporary_dir="$(mktemp -d "$temporary_root/uneventful-prodlike.XXXXXX")"
 environment_file="$temporary_dir/prod-like.env"
+tls_directory="$temporary_dir/tls"
+tls_ca_directory="$tls_directory/public"
+tls_private_directory="$tls_directory/private"
+mkdir -p "$tls_ca_directory" "$tls_private_directory"
+chmod 700 "$tls_directory" "$tls_private_directory"
 compose_environment_file="$environment_file"
 if command -v cygpath >/dev/null 2>&1; then
   compose_environment_file="$(cygpath -m "$environment_file")"
@@ -47,6 +52,18 @@ const value = process.argv[1];
 const match = value.match(/^\/(?:mnt\/)?([A-Za-z])\/(.*)$/);
 console.log(match ? `${match[1].toUpperCase()}:/${match[2]}` : value);
 ' "$repo_root")"
+compose_tls_directory="$("$node_bin" -e '
+const value = process.argv[1];
+const match = value.match(/^\/(?:mnt\/)?([A-Za-z])\/(.*)$/);
+console.log(match ? `${match[1].toUpperCase()}:/${match[2]}` : value);
+' "$tls_directory")"
+compose_tls_ca_directory="$("$node_bin" -e '
+const value = process.argv[1];
+const match = value.match(/^\/(?:mnt\/)?([A-Za-z])\/(.*)$/);
+console.log(match ? `${match[1].toUpperCase()}:/${match[2]}` : value);
+' "$tls_ca_directory")"
+postgres_tls_volume="${project_name}-postgres-tls"
+redis_tls_volume="${project_name}-redis-tls"
 compose=(
   docker compose
   --project-name "$project_name"
@@ -67,7 +84,10 @@ trap 'exit 143' TERM
 
 (
   cd "$repo_root/apps/api"
-  "$node_bin" <<'NODE'
+  TLS_CA_DIR="$compose_tls_ca_directory" \
+    POSTGRES_TLS_VOLUME_NAME="$postgres_tls_volume" \
+    REDIS_TLS_VOLUME_NAME="$redis_tls_volume" \
+    "$node_bin" <<'NODE'
 const { generateKeyPairSync, randomBytes } = require('node:crypto');
 const net = require('node:net');
 const webPush = require('web-push');
@@ -99,11 +119,13 @@ const values = {
   POSTGRES_PASSWORD: password(),
   UNEVENTFUL_APP_DB_PASSWORD: appPassword,
   UNEVENTFUL_MIGRATOR_DB_PASSWORD: migratorPassword,
-  DATABASE_URL: `postgresql://uneventful_app:${appPassword}@postgres:5432/${dbName}?schema=public`,
-  MIGRATION_DATABASE_URL: `postgresql://uneventful_migrator:${migratorPassword}@postgres:5432/${dbName}?schema=public`,
-  SHADOW_DATABASE_URL: `postgresql://uneventful_migrator:${migratorPassword}@postgres:5432/${dbName}_shadow?schema=public`,
+  DATABASE_URL: databaseUrl('uneventful_app', appPassword, dbName),
+  MIGRATION_DATABASE_URL: databaseUrl('uneventful_migrator', migratorPassword, dbName),
+  SHADOW_DATABASE_URL: databaseUrl('uneventful_migrator', migratorPassword, `${dbName}_shadow`),
+  DATABASE_TLS_CA_CERT_PATH: '/run/uneventful-tls/postgres-ca.pem',
+  REDIS_TLS_CA_CERT_PATH: '/run/uneventful-tls/redis-ca.pem',
   REDIS_PASSWORD: redisPassword,
-  REDIS_URL: `redis://:${redisPassword}@redis:6379`,
+  REDIS_URL: `rediss://:${redisPassword}@redis:6379`,
   REDIS_MAX_CLIENTS: '256',
   DATABASE_POOL_MAX: '10',
   DATABASE_POOL_IDLE_TIMEOUT_MS: '10000',
@@ -146,10 +168,25 @@ const values = {
   MIGRATOR_IMAGE: 'uneventful-api-migrate:local',
   WEB_IMAGE: 'uneventful-web:local',
   BACKUP_ENCRYPTION_KEY_B64: randomBytes(32).toString('base64'),
+  TLS_CA_DIR: process.env.TLS_CA_DIR,
+  POSTGRES_TLS_VOLUME_NAME: process.env.POSTGRES_TLS_VOLUME_NAME,
+  REDIS_TLS_VOLUME_NAME: process.env.REDIS_TLS_VOLUME_NAME,
 };
+function databaseUrl(username, password, database) {
+  const url = new URL(`postgresql://postgres:5432/${database}`);
+  url.username = username;
+  url.password = password;
+  url.searchParams.set('schema', 'public');
+  url.searchParams.set('sslmode', 'verify-full');
+  url.searchParams.set('sslrootcert', '/run/uneventful-tls/postgres-ca.pem');
+  return url.toString();
+}
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
 for (const [key, value] of Object.entries(values)) {
   if (!value) throw new Error(`Missing generated smoke value: ${key}`);
-  process.stdout.write(`${key}=${value}\n`);
+  process.stdout.write(`${key}=${shellQuote(value)}\n`);
 }
 }
 main().catch(() => {
@@ -163,6 +200,13 @@ chmod 600 "$environment_file"
 set -a
 source "$environment_file"
 set +a
+bootstrap_database_url="$(DATABASE_URL="$DATABASE_URL" POSTGRES_USER="$POSTGRES_USER" POSTGRES_PASSWORD="$POSTGRES_PASSWORD" "$node_bin" -e '
+const url = new URL(process.env.DATABASE_URL);
+url.username = process.env.POSTGRES_USER;
+url.password = process.env.POSTGRES_PASSWORD;
+url.searchParams.delete("schema");
+process.stdout.write(url.toString());
+')"
 
 echo "Validating the production-like Compose configuration..."
 "${compose[@]}" config --quiet
@@ -193,6 +237,78 @@ process.stdin.on("end", () => {
 echo "Building patched database, Redis, API, migration, seed, and web images without cached build layers..."
 "${compose[@]}" build --pull --no-cache postgres redis api migrate seed web
 
+echo "Generating ephemeral PostgreSQL and Redis TLS certificates from a throwaway CA..."
+MSYS_NO_PATHCONV=1 docker run --rm --user 0:0 \
+  --entrypoint /bin/sh \
+  --mount "type=bind,source=$compose_tls_directory,target=/out" \
+  uneventful-postgres:local \
+  -euc '
+    mkdir -p /out/public /out/private
+    umask 077
+    openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 2 \
+      -subj "/CN=Uneventful production-like smoke CA" \
+      -addext "basicConstraints=critical,CA:TRUE" \
+      -addext "keyUsage=critical,keyCertSign,cRLSign" \
+      -keyout /out/private/ca.key \
+      -out /out/public/postgres-ca.pem
+    cp /out/public/postgres-ca.pem /out/public/redis-ca.pem
+    for service in postgres redis; do
+      openssl req -newkey rsa:2048 -sha256 -nodes \
+        -subj "/CN=$service" \
+        -keyout "/out/private/$service.key" \
+        -out "/out/private/$service.csr"
+      printf "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s,IP:127.0.0.1\n" "$service" \
+        >"/out/private/$service.ext"
+      openssl x509 -req -sha256 -days 2 \
+        -in "/out/private/$service.csr" \
+        -CA /out/public/postgres-ca.pem \
+        -CAkey /out/private/ca.key \
+        -CAcreateserial \
+        -extfile "/out/private/$service.ext" \
+        -out "/out/private/$service.crt"
+    done
+    chmod 0755 /out/public
+    chmod 0644 /out/public/postgres-ca.pem /out/public/redis-ca.pem
+    cat > /out/private/pg_hba.conf <<EOF
+local all all scram-sha-256
+hostnossl all all 0.0.0.0/0 reject
+hostnossl all all ::/0 reject
+hostssl all all 0.0.0.0/0 scram-sha-256
+hostssl all all ::/0 scram-sha-256
+EOF
+  '
+
+docker volume create \
+  --label "com.docker.compose.project=$project_name" \
+  --label "com.docker.compose.volume=prodlike_postgres_tls" \
+  "$POSTGRES_TLS_VOLUME_NAME" >/dev/null
+docker volume create \
+  --label "com.docker.compose.project=$project_name" \
+  --label "com.docker.compose.volume=prodlike_redis_tls" \
+  "$REDIS_TLS_VOLUME_NAME" >/dev/null
+MSYS_NO_PATHCONV=1 docker run --rm --user 0:0 \
+  --entrypoint /bin/sh \
+  --mount "type=volume,source=$POSTGRES_TLS_VOLUME_NAME,target=/run/postgres-tls" \
+  --mount "type=bind,source=$compose_tls_directory,target=/input,readonly" \
+  uneventful-postgres:local \
+  -euc '
+    chown postgres:postgres /run/postgres-tls
+    install -o postgres -g postgres -m 0644 /input/private/postgres.crt /run/postgres-tls/postgres.crt
+    install -o postgres -g postgres -m 0600 /input/private/postgres.key /run/postgres-tls/postgres.key
+    install -o postgres -g postgres -m 0644 /input/private/pg_hba.conf /run/postgres-tls/pg_hba.conf
+  '
+MSYS_NO_PATHCONV=1 docker run --rm --user 0:0 \
+  --entrypoint /bin/sh \
+  --mount "type=volume,source=$REDIS_TLS_VOLUME_NAME,target=/run/redis-tls" \
+  --mount "type=bind,source=$compose_tls_directory,target=/input,readonly" \
+  uneventful-redis:local \
+  -euc '
+    chown redis:redis /run/redis-tls
+    install -o redis -g redis -m 0644 /input/private/redis.crt /run/redis-tls/redis.crt
+    install -o redis -g redis -m 0600 /input/private/redis.key /run/redis-tls/redis.key
+    install -o redis -g redis -m 0644 /input/public/redis-ca.pem /run/redis-tls/redis-ca.pem
+  '
+
 echo "Starting PostgreSQL and Redis and waiting for health checks..."
 if ! "${compose[@]}" up --detach --wait postgres redis; then
   echo "Production-like services failed to start; recent service logs follow:" >&2
@@ -202,9 +318,8 @@ fi
 
 echo "Provisioning separate database roles without a host bind mount..."
 "${compose[@]}" exec -T postgres psql \
+  "$bootstrap_database_url" \
   -v ON_ERROR_STOP=1 \
-  -U "$POSTGRES_USER" \
-  -d "$POSTGRES_DB" \
   < "$repo_root/apps/api/prisma/provision-roles.sql"
 
 echo "Starting the API and web stack and waiting for health checks..."
@@ -260,7 +375,21 @@ echo "Checking API readiness..."
 curl --fail --silent --show-error "http://127.0.0.1:$API_PORT/api/v1/health/ready"
 printf '\n'
 
-role_check="$("${compose[@]}" exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \
+database_tls_check="$("${compose[@]}" exec -T postgres psql "$bootstrap_database_url" -Atc \
+  "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")"
+if [ "$database_tls_check" != t ]; then
+  echo "PostgreSQL connection did not negotiate verified TLS." >&2
+  exit 1
+fi
+
+redis_tls_check="$("${compose[@]}" exec -T redis sh -ec \
+  'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --tls --cacert /run/redis-tls/redis-ca.pem -h 127.0.0.1 -p 6379 PING')"
+if [ "$redis_tls_check" != PONG ]; then
+  echo "Redis TLS health check failed." >&2
+  exit 1
+fi
+
+role_check="$("${compose[@]}" exec -T postgres psql "$bootstrap_database_url" -Atc \
   "SELECT has_table_privilege('uneventful_migrator', 'public._prisma_migrations', 'SELECT') AND NOT has_table_privilege('uneventful_app', 'public._prisma_migrations', 'SELECT') AND NOT has_schema_privilege('uneventful_app', 'public', 'CREATE') AND (SELECT count(*) > 0 FROM public._prisma_migrations)")"
 if [ "$role_check" != t ]; then
   echo "Migration-role separation or applied migration verification failed." >&2
