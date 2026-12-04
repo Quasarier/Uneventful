@@ -19,6 +19,8 @@ function validateMigrationTlsUrl(): void {
 
   let bundle: string;
   try {
+    // This path comes from trusted migration-job configuration, never request input.
+    // eslint-disable-next-line security/detect-non-literal-fs-filename
     bundle = readFileSync(caPath, 'utf8');
   } catch {
     throw new Error('DATABASE_TLS_CA_CERT_PATH must reference a readable CA bundle.');
