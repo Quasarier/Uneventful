@@ -7,10 +7,21 @@ const jwtKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const ticketKeys = generateKeyPairSync('ed25519');
 const vapidKeys = webPush.generateVAPIDKeys();
 
-function makeDatabaseUrl(username: string, password: string): string {
+function makeDatabaseUrl(
+  username: string,
+  password: string,
+  sslMode: string | undefined = 'verify-full',
+  sslRootCert = '/run/uneventful-tls/postgres-ca.pem',
+): string {
   const url = new URL('postgresql://db:5432/uneventful');
   url.username = username;
   url.password = password;
+  if (sslMode) {
+    url.searchParams.set('sslmode', sslMode);
+  }
+  if (sslRootCert) {
+    url.searchParams.set('sslrootcert', sslRootCert);
+  }
   return url.toString();
 }
 
@@ -43,8 +54,15 @@ const validProductionEnvironment = {
   ...validEnvironment,
   NODE_ENV: 'production',
   TRUST_PROXY_HOPS: '1',
-  DATABASE_URL: makeDatabaseUrl('uneventful_app', randomBytes(32).toString('hex')),
-  REDIS_URL: `redis://:${randomBytes(32).toString('hex')}@redis:6379`,
+  DATABASE_URL: makeDatabaseUrl(
+    'uneventful_app',
+    randomBytes(32).toString('hex'),
+    'verify-full',
+    '/run/uneventful-tls/postgres-ca.pem',
+  ),
+  DATABASE_TLS_CA_CERT_PATH: '/run/uneventful-tls/postgres-ca.pem',
+  REDIS_URL: `rediss://:${randomBytes(32).toString('hex')}@redis:6379`,
+  REDIS_TLS_CA_CERT_PATH: '/run/uneventful-tls/redis-ca.pem',
   GOOGLE_CLIENT_SECRET: randomBytes(32).toString('base64url'),
   GOOGLE_CALLBACK_URL: 'https://api.example.edu/api/v1/auth/google/callback',
   WEB_ORIGIN: 'https://campus.example.edu',
@@ -79,6 +97,17 @@ describe('validateEnvironment', () => {
     expect(validateEnvironment(validEnvironment).RSVP_RATE_LIMIT_PER_MINUTE).toBe(10);
     expect(validateEnvironment(validEnvironment).CHECKIN_RATE_LIMIT_PER_MINUTE).toBe(120);
   });
+
+  it.each(['development', 'test'] as const)(
+    'keeps plaintext local data-store URLs valid in %s',
+    (nodeEnv) => {
+      const environment = validateEnvironment({ ...validEnvironment, NODE_ENV: nodeEnv });
+      expect(new URL(environment.DATABASE_URL).protocol).toBe('postgresql:');
+      expect(new URL(environment.REDIS_URL).protocol).toBe('redis:');
+      expect(environment.DATABASE_TLS_CA_CERT_PATH).toBeUndefined();
+      expect(environment.REDIS_TLS_CA_CERT_PATH).toBeUndefined();
+    },
+  );
 
   it('accepts a distinct previous push encryption key and rejects reuse of the current key', () => {
     const currentKey = randomBytes(32).toString('base64');
@@ -379,6 +408,54 @@ describe('validateEnvironment', () => {
   it('accepts properly provisioned production configuration', () => {
     expect(validateEnvironment(validProductionEnvironment).DATABASE_POOL_MAX).toBe(10);
   });
+
+  it.each([
+    [
+      'DATABASE_URL',
+      makeDatabaseUrl('uneventful_app', randomBytes(32).toString('hex')).replace(
+        'sslmode=verify-full&',
+        '',
+      ),
+    ],
+    [
+      'DATABASE_URL',
+      makeDatabaseUrl(
+        'uneventful_app',
+        randomBytes(32).toString('hex'),
+        'require',
+        '/run/uneventful-tls/postgres-ca.pem',
+      ),
+    ],
+    [
+      'DATABASE_URL',
+      makeDatabaseUrl(
+        'uneventful_app',
+        randomBytes(32).toString('hex'),
+        'verify-full',
+        '/run/uneventful-tls/wrong-ca.pem',
+      ),
+    ],
+    ['REDIS_URL', `redis://:${randomBytes(32).toString('hex')}@redis:6379`],
+  ])('refuses production data-store URL without verified TLS: %s', (key, value) => {
+    expect(() =>
+      validateEnvironment({
+        ...validProductionEnvironment,
+        [key]: value,
+      }),
+    ).toThrow(key);
+  });
+
+  it.each(['DATABASE_TLS_CA_CERT_PATH', 'REDIS_TLS_CA_CERT_PATH'])(
+    'refuses production when CA path %s is missing',
+    (key) => {
+      expect(() =>
+        validateEnvironment({
+          ...validProductionEnvironment,
+          [key]: undefined,
+        }),
+      ).toThrow(key);
+    },
+  );
 
   it('bounds database pool and Redis connection settings', () => {
     expect(validateEnvironment(validEnvironment)).toMatchObject({

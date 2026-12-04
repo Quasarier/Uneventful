@@ -13,6 +13,7 @@ import Redis from 'ioredis';
 import type { Namespace, Socket } from 'socket.io';
 import { z } from 'zod';
 import type { Environment } from '../config/environment';
+import { getRedisCaCertificate, loadTlsCaCertificate } from '../config/tls-ca';
 import { AuthRateLimitService, SESSION_REVOCATION_CHANNEL } from '../auth/auth-rate-limit.service';
 import { AuthService, type AuthenticatedAccessSession } from '../auth/auth.service';
 import { EventDashboardRepository } from './event-dashboard.repository';
@@ -20,6 +21,7 @@ import { MAX_REALTIME_MESSAGE_BYTES } from './realtime-io.adapter';
 import { REALTIME_CLIENT_EVENTS, REALTIME_SOCKET_EVENTS } from './realtime-events';
 import type { EventDashboardPublisher } from './event-dashboard.types';
 import { MetricsService } from '../observability/metrics.service';
+import { redisConnection } from '../rsvps/redis-connection';
 
 const MAX_CONNECTIONS_PER_USER = 3;
 const CONNECTION_LEASE_MS = 30_000;
@@ -103,14 +105,37 @@ export class EventDashboardGateway
     try {
       const redisUrl = this.config.get('REDIS_URL', { infer: true });
       const connectTimeout = this.config.get('REDIS_CONNECT_TIMEOUT_MS', { infer: true });
-      const publisher = createClient({ url: redisUrl, socket: { connectTimeout } });
+      const nodeEnv = this.config.get('NODE_ENV', { infer: true });
+      const caBundle =
+        nodeEnv === 'production'
+          ? loadTlsCaCertificate(
+              this.config.get('REDIS_TLS_CA_CERT_PATH', { infer: true }),
+              'REDIS_TLS_CA_CERT_PATH',
+            )
+          : undefined;
+      const redisCa = getRedisCaCertificate(redisUrl, nodeEnv, caBundle);
+      const redisTls = new URL(redisUrl).protocol === 'rediss:';
+      const publisher = createClient({
+        url: redisUrl,
+        socket: {
+          connectTimeout,
+          ...(redisTls
+            ? {
+                tls: true,
+                rejectUnauthorized: true,
+                ...(redisCa ? { ca: redisCa } : {}),
+              }
+            : {}),
+        },
+      });
       const adapterSubscriber = publisher.duplicate();
       this.redisPublisher = publisher;
       this.redisAdapterSubscriber = adapterSubscriber;
       publisher.on('error', () => this.logger.error('Socket.IO Redis publisher error.'));
       adapterSubscriber.on('error', () => this.logger.error('Socket.IO Redis subscriber error.'));
 
-      const sessionSubscriber = new Redis(redisUrl, {
+      const sessionSubscriber = new Redis({
+        ...redisConnection(redisUrl, nodeEnv, caBundle),
         connectTimeout,
         maxRetriesPerRequest: this.config.get('REDIS_MAX_RETRIES_PER_REQUEST', { infer: true }),
         retryStrategy: (attempt) => (attempt >= 3 ? null : Math.min(attempt * 250, 1_000)),
