@@ -1,20 +1,20 @@
 # Dependency Security Baseline
 
-Reviewed: 2026-12-03
+Reviewed: 2026-12-05
 
-`pnpm audit` and OSV Scanner report no known vulnerabilities in the current
-lockfile. The glob and minimatch advisories were removed from the baseline
-after these exact pnpm overrides moved the locked transitive tooling
-dependencies to patched releases:
+After the 2026-12-05 dependency update, `pnpm audit --audit-level=low` reported
+no known vulnerabilities. The previously recorded OSV result predates these
+overrides and must be rerun before release. Keep the following overrides until
+the parent dependency ranges resolve to patched versions:
 
-| Dependency path              |  Requested version |           Override | Reason                                   |
-| ---------------------------- | -----------------: | -----------------: | ---------------------------------------- |
-| `apps__api>@nestjs/cli>glob` |      `glob@13.0.6` |      `glob@14.0.2` | Patched release for GHSA-3g3m-2fjr-6pw4. |
-| `.>eslint>minimatch`         | `minimatch@10.2.6` | `minimatch@11.0.1` | Patched release for GHSA-g3hv-75wg-m249. |
+| Dependency path                        | Requested version  | Override            | Reason                                                          |
+| -------------------------------------- | ------------------ | ------------------- | --------------------------------------------------------------- |
+| `apps__api>@nestjs/cli>glob`           | `glob@13.0.6`      | `glob@14.0.6`       | Patched release for GHSA-3g3m-2fjr-6pw4.                        |
+| `.>eslint>minimatch`                   | `minimatch@10.2.6` | `minimatch@11.0.10` | Includes fixes for GHSA-g3hv-75wg-m249 and GHSA-3924-r96c-gp9w. |
+| `.>eslint>cross-spawn`                 | `cross-spawn@7`    | `cross-spawn@7.1.1` | Patched release for GHSA-w3gc-668g-rf8f.                        |
+| `@nestjs/platform-socket.io>socket.io` | `engine.io@6`      | `engine.io@6.6.13`  | Patched release for GHSA-c8pq-854x-25q2.                        |
 
-Keep the overrides until the parent dependency ranges resolve to patched
-versions without them. Re-run both `pnpm audit` and OSV Scanner after lockfile
-changes and before releases.
+Run both pnpm audit and OSV Scanner after lockfile changes and before releases.
 
 ## Frontend transport policy
 
@@ -67,35 +67,40 @@ times and at most three active, capacity-suitable alternatives. The current
 availability model supports one same-day interval per weekday, not overnight
 or multiple daily windows.
 
-## OWASP ZAP baseline exceptions
+## Cross-origin opener policy
 
-The local ZAP baseline scan reports three Low `Cross-Origin-Opener-Policy
-Header Missing or Invalid` alerts (rule 90004) for `/`, `/events`, and `/login`.
-The app uses `same-origin-allow-popups` so the Google sign-in popup can retain
-its opener and report completion through the origin- and source-checked
-`postMessage` flow. Replacing it with `same-origin` caused the trusted popup
-sign-in E2E test to fail. The OAuth result page is scoped to
-`Cross-Origin-Opener-Policy: unsafe-none` for the same compatibility reason.
+The API and web application set `Cross-Origin-Opener-Policy: same-origin` on
+responses, including the OAuth popup completion page. OAuth completion no
+longer relies on `window.opener` or cross-origin `postMessage`: the popup sends
+a non-authoritative status signal through a same-origin `BroadcastChannel`, and
+the opener accepts a session only after the API validates its HttpOnly refresh
+cookie through the CSRF-protected refresh endpoint. Forged channel messages
+cannot establish a session.
 
-Review by **2026-12-21**. Remove this exception only after replacing the popup
-completion channel with an opener-independent design and verifying the full
-OAuth E2E journey. CI keeps this Low-only exception with `-I`; Low warnings do
-not fail the scan. Both the ZAP baseline scan and the OpenAPI-driven API scan
-are blocking for Medium and High findings.
+The prior ZAP baseline reported three Low rule-90004 alerts under the former
+policy. The new COOP policy and opener-independent callback are covered by
+`apps/api/src/http-security.spec.ts`,
+`apps/web/e2e/security-headers.spec.ts`, and
+`apps/web/e2e/oauth-popup.spec.ts`. Both ZAP scans remain blocking for Medium
+and High findings.
 
-The local ZAP run on 2026-11-29 completed with no Medium, High, or Critical
-findings. The OpenAPI scan reported `FAIL-NEW: 0`, `WARN-NEW: 0`, and
-`PASS: 119`, plus three Informational alerts: expected API client-error
-responses, the OAuth callback's one-time `code` and state query parameters,
-and non-storable responses. The callback validates state against its
-HttpOnly transaction cookie, exchanges the one-time authorization code
-server-to-server, and sets `Cache-Control: no-store` and
-`Referrer-Policy: no-referrer`; access and refresh tokens are not placed in
-the URL. The baseline scan reported `FAIL-NEW: 0`, three warning classes
-(`10049` content-storage observations, `10109` modern-app observations on
-missing robots/sitemap routes, and the three documented `90004` COOP alerts),
-and `PASS: 65`. The only Low-risk alert was the documented COOP exception;
-the remaining alerts were Informational.
+The local ZAP run on 2026-12-05 completed with no Medium, High, or Critical
+findings. The full OpenAPI contract retains all 68 paths and 83 operations.
+For scanning only, `scripts/check-zap-findings.mjs --prepare-openapi` creates a
+temporary copy excluding `/auth/google` and `/auth/google/callback`, which
+redirect to the external Google provider; the source contract is unchanged
+and route parity still covers both paths. The API scan reported
+`FAIL-NEW: 0`, `WARN-NEW: 0`, and `PASS: 119`, with four Informational alerts
+(expected client errors, one-time OAuth code/state URL observations, and
+cacheability observations). The callback validates state against its HttpOnly
+transaction cookie, exchanges the one-time authorization code server-to-
+server, and sets `Cache-Control: no-store` and `Referrer-Policy: no-referrer`;
+access and refresh tokens are not placed in the URL. The web baseline scan
+covered 31 URLs and reported `FAIL-NEW: 0`, `PASS: 66`, and two non-blocking
+warning classes: `10049` content-storage observations (10) and `10109`
+modern-app observations on missing robots/sitemap routes (2). The four
+baseline alerts were Informational; no COOP exception was reported under the
+strict policy.
 
 ## Real-time event dashboard
 
@@ -303,10 +308,9 @@ extended when adding a DTO module.
 
 CI runs the pinned ZAP API scanner against `apps/api/openapi.yaml` and the
 baseline scanner against the built web app. Medium and High alerts fail the
-jobs; the documented Low COOP exception is ignored until its review date.
-`openapi.yaml` currently documents 57 path entries while Nest discovers 82
-HTTP method/path entries, so the API scan is limited to the documented
-contract and does not replace route-matrix or integration coverage.
+jobs. The OpenAPI contract documents 68 paths and 83 operations, and the API
+permission-matrix test compares every normalized runtime method/path pair to
+that contract.
 
 Pinned k6 1.5.0 scenarios exercise 200 concurrent distinct-user RSVPs, 50
 concurrent ticket scans, 200 simulated-login/refresh/session-family lookup

@@ -1,0 +1,4 @@
+# False positive: historical threat-model prose describing external provider trust boundaries, not credentials.
+b3b4c9c7dd3281f5599dc0be1686a47608991462:docs/threat-model.md:generic-api-key:40
+# False positive: historical data-inventory prose describing hashed refresh-token storage, not a raw token or API key.
+a41a6cc71eac0c3535d63b7e88c9ae4384030487:docs/data-inventory.md:generic-api-key:34
