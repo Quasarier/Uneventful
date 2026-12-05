@@ -29,7 +29,7 @@ test('sets security headers and a per-response nonce on main pages', async ({ pa
         : 'camera=(), microphone=(), geolocation=()',
     );
     expect(headers['x-frame-options']).toBe('DENY');
-    expect(headers['cross-origin-opener-policy']).toBe('same-origin-allow-popups');
+    expect(headers['cross-origin-opener-policy']).toBe('same-origin');
     expect(headers['cross-origin-embedder-policy']).toBe('require-corp');
     expect(headers['cross-origin-resource-policy']).toBe('same-origin');
     expect(headers['strict-transport-security']).toBe('max-age=31536000');
@@ -60,12 +60,12 @@ test('sets security headers and a per-response nonce on main pages', async ({ pa
   expect(scriptResponse.headers()['permissions-policy']).toBe(
     'camera=(), microphone=(), geolocation=()',
   );
-  expect(scriptResponse.headers()['cross-origin-opener-policy']).toBe('same-origin-allow-popups');
+  expect(scriptResponse.headers()['cross-origin-opener-policy']).toBe('same-origin');
   expect(scriptResponse.headers()['cross-origin-embedder-policy']).toBe('require-corp');
   expect(scriptResponse.headers()['cross-origin-resource-policy']).toBe('same-origin');
 
   const popupResponse = await page.goto('/auth/popup?status=success');
-  expect(popupResponse?.headers()['cross-origin-opener-policy']).toBe('unsafe-none');
+  expect(popupResponse?.headers()['cross-origin-opener-policy']).toBe('same-origin');
 });
 
 test('reports no CSP violations while rendering normal application pages', async ({ page }) => {

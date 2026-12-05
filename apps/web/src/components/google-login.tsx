@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { API_BASE_URL, WEB_ORIGIN } from '@/lib/auth-config';
+import { API_BASE_URL } from '@/lib/auth-config';
 import { useAuth } from '@/components/auth-provider';
 
 interface ApiSession {
@@ -10,9 +10,9 @@ interface ApiSession {
   expiresIn: number;
 }
 
-interface AuthPopupMessage {
-  type: 'uneventful:auth';
-  success: boolean;
+interface AuthPopupCompletion {
+  type: 'uneventful:oauth-complete';
+  status: 'success' | 'error';
 }
 
 type LoginState = 'signed-out' | 'waiting' | 'loading' | 'signed-in' | 'error';
@@ -22,34 +22,35 @@ interface GoogleLoginProps {
   onAuthenticated?: () => void;
 }
 
+const AUTH_POPUP_CHANNEL = 'uneventful-oauth-completion';
+const LOGIN_TIMEOUT_MS = 5 * 60_000;
+
 export function GoogleLogin({
   buttonLabel = 'Continue with Google',
   onAuthenticated,
 }: GoogleLoginProps) {
   const { acceptSession } = useAuth();
   const popupRef = useRef<WindowProxy | null>(null);
-  const messageHandledRef = useRef(false);
+  const channelRef = useRef<BroadcastChannel | null>(null);
+  const timeoutRef = useRef<number | null>(null);
+  const loginHandledRef = useRef(false);
   const [state, setState] = useState<LoginState>('signed-out');
   const [session, setSession] = useState<ApiSession | null>(null);
 
-  const receivePopupMessage = useCallback(
-    async (event: MessageEvent<unknown>) => {
-      const popup = popupRef.current;
-      if (
-        !popup ||
-        event.origin !== WEB_ORIGIN ||
-        event.source !== popup ||
-        !isAuthPopupMessage(event.data) ||
-        messageHandledRef.current
-      ) {
-        return;
+  const finishLogin = useCallback(
+    async (status: AuthPopupCompletion['status']) => {
+      if (loginHandledRef.current) return;
+      loginHandledRef.current = true;
+      if (timeoutRef.current !== null) {
+        window.clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
       }
-
-      messageHandledRef.current = true;
+      channelRef.current?.close();
+      channelRef.current = null;
+      popupRef.current?.close();
       popupRef.current = null;
-      popup.close();
 
-      if (!event.data.success) {
+      if (status === 'error') {
         setState('error');
         return;
       }
@@ -68,30 +69,66 @@ export function GoogleLogin({
     [acceptSession, onAuthenticated],
   );
 
+  const stopLogin = useCallback(() => {
+    if (loginHandledRef.current) return;
+    loginHandledRef.current = true;
+    if (timeoutRef.current !== null) {
+      window.clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+    channelRef.current?.close();
+    channelRef.current = null;
+    popupRef.current?.close();
+    popupRef.current = null;
+    setState('error');
+  }, []);
+
   useEffect(() => {
-    window.addEventListener('message', receivePopupMessage);
     return () => {
-      window.removeEventListener('message', receivePopupMessage);
+      if (timeoutRef.current !== null) {
+        window.clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+      channelRef.current?.close();
+      channelRef.current = null;
       popupRef.current?.close();
       popupRef.current = null;
     };
-  }, [receivePopupMessage]);
+  }, []);
 
   const startLogin = () => {
-    messageHandledRef.current = false;
+    if (channelRef.current) {
+      popupRef.current?.focus();
+      return;
+    }
+    if (!('BroadcastChannel' in window)) {
+      setState('error');
+      return;
+    }
+
+    loginHandledRef.current = false;
+    const channel = new BroadcastChannel(AUTH_POPUP_CHANNEL);
+    channel.addEventListener('message', (event: MessageEvent<unknown>) => {
+      if (isAuthPopupCompletion(event.data)) {
+        void finishLogin(event.data.status);
+      }
+    });
+    channelRef.current = channel;
+
     const popup = window.open(
       `${API_BASE_URL}/auth/google`,
       'uneventful-google-login',
       'popup,width=520,height=680',
     );
     if (!popup) {
-      setState('error');
+      stopLogin();
       return;
     }
 
     popupRef.current = popup;
     setSession(null);
     setState('waiting');
+    timeoutRef.current = window.setTimeout(stopLogin, LOGIN_TIMEOUT_MS);
   };
 
   return (
@@ -151,7 +188,7 @@ function isApiSession(value: unknown): value is ApiSession {
   );
 }
 
-function isAuthPopupMessage(value: unknown): value is AuthPopupMessage {
+function isAuthPopupCompletion(value: unknown): value is AuthPopupCompletion {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }
@@ -159,7 +196,7 @@ function isAuthPopupMessage(value: unknown): value is AuthPopupMessage {
   const candidate = value as Record<string, unknown>;
   return (
     Object.keys(candidate).length === 2 &&
-    candidate.type === 'uneventful:auth' &&
-    typeof candidate.success === 'boolean'
+    candidate.type === 'uneventful:oauth-complete' &&
+    (candidate.status === 'success' || candidate.status === 'error')
   );
 }

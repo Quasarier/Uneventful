@@ -16,5 +16,5 @@ export function disableExpressPoweredBy(app: Pick<Express, 'disable'>): void {
 }
 
 export const helmetOptions = {
-  crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' as const },
+  crossOriginOpenerPolicy: { policy: 'same-origin' as const },
 };

@@ -2105,6 +2105,34 @@ describe('RSVP PostgreSQL concurrency integration', () => {
     expect(tooMany.status).toBe(400);
   });
 
+  it('revalidates offline scans against current ticket state at sync time', async () => {
+    const rsvp = await createRsvpWithTicket(primaryEventId, studentId(0));
+    const claims = ticketSigner.verify(rsvp.ticketToken);
+    const ticketIdHash = TicketSigningService.hashTicketId(claims.ticketId);
+    const scan = {
+      ticketIdHash,
+      deviceId: randomUUID(),
+      scannedAt: new Date().toISOString(),
+    };
+
+    await appPrisma.ticket.update({
+      where: { rsvpId: rsvp.id },
+      data: { status: TicketStatus.REVOKED },
+    });
+    const response = await requestAs(
+      organizerId,
+      'POST',
+      `/events/${primaryEventId}/checkins/sync`,
+      { scans: [scan] },
+    );
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      data: [{ ticketIdHash, status: 'INVALID' }],
+    });
+    expect(await appPrisma.checkIn.count({ where: { ticket: { rsvpId: rsvp.id } } })).toBe(0);
+  });
+
   it('provides a bounded no-store manifest and audited allowlisted manual lookup', async () => {
     await createRsvpWithTicket(primaryEventId, studentId(0));
     const manifestResponse = await requestAs(

@@ -1,9 +1,15 @@
 import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
+import { Agent } from 'node:https';
 
 export type PushHostLookup = (
   hostname: string,
 ) => Promise<readonly { address: string; family: number }[]>;
+
+export interface SafePushEndpointResolution {
+  hostname: string;
+  addresses: readonly { address: string; family: number }[];
+}
 
 export class PushEndpointResolutionError extends Error {
   constructor() {
@@ -109,15 +115,52 @@ export function isPublicIpAddress(address: string): boolean {
   return false;
 }
 
-export async function isSafePushEndpoint(
+export function createPinnedPushAgent(resolution: SafePushEndpointResolution): Agent {
+  const addresses = [...resolution.addresses];
+  return new Agent({
+    keepAlive: false,
+    lookup: (hostname, options, callback) => {
+      if (hostname.replace(/\.$/, '').toLowerCase() !== resolution.hostname) {
+        callback(
+          Object.assign(new Error('Push hostname changed after validation.'), {
+            code: 'ENOTFOUND',
+          }),
+          '',
+          0,
+        );
+        return;
+      }
+
+      const family = typeof options === 'number' ? options : options.family;
+      const candidates = addresses.filter((address) => !family || address.family === family);
+      if (candidates.length === 0) {
+        callback(
+          Object.assign(new Error('Validated push address is unavailable.'), {
+            code: 'ENOTFOUND',
+          }),
+          '',
+          0,
+        );
+        return;
+      }
+      if (typeof options === 'object' && options.all) {
+        callback(null, candidates);
+        return;
+      }
+      callback(null, candidates[0]!.address, candidates[0]!.family);
+    },
+  });
+}
+
+export async function resolveSafePushEndpoint(
   endpoint: string,
   hostLookup: PushHostLookup = resolvePushHost,
-): Promise<boolean> {
+): Promise<SafePushEndpointResolution | undefined> {
   let url: URL;
   try {
     url = new URL(endpoint);
   } catch {
-    return false;
+    return undefined;
   }
   if (
     url.protocol !== 'https:' ||
@@ -126,7 +169,7 @@ export async function isSafePushEndpoint(
     url.hash ||
     (url.port !== '' && url.port !== '443')
   ) {
-    return false;
+    return undefined;
   }
 
   const hostname = url.hostname
@@ -139,14 +182,16 @@ export async function isSafePushEndpoint(
     hostname.endsWith('.local') ||
     hostname.endsWith('.internal')
   ) {
-    return false;
+    return undefined;
   }
   const family = isIP(hostname);
   if (family !== 0) {
-    return isPublicIpAddress(hostname);
+    return isPublicIpAddress(hostname)
+      ? { hostname, addresses: [{ address: hostname, family }] }
+      : undefined;
   }
   if (!hostname.includes('.')) {
-    return false;
+    return undefined;
   }
 
   let records: readonly { address: string; family: number }[];
@@ -155,5 +200,21 @@ export async function isSafePushEndpoint(
   } catch {
     throw new PushEndpointResolutionError();
   }
-  return records.length > 0 && records.every(({ address }) => isPublicIpAddress(address));
+  if (
+    records.length === 0 ||
+    !records.every(
+      ({ address, family: recordFamily }) =>
+        isPublicIpAddress(address) && isIP(address) === recordFamily,
+    )
+  ) {
+    return undefined;
+  }
+  return { hostname, addresses: records };
+}
+
+export async function isSafePushEndpoint(
+  endpoint: string,
+  hostLookup: PushHostLookup = resolvePushHost,
+): Promise<boolean> {
+  return (await resolveSafePushEndpoint(endpoint, hostLookup)) !== undefined;
 }

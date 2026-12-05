@@ -319,7 +319,7 @@ jobs:
           ' "$results"
 
           # Raise this threshold whenever integration tests are added.
-          minimum_test_count=138
+          minimum_test_count=139
           if (( test_count < minimum_test_count )); then
             echo "The API integration suite ran $test_count tests; minimum is $minimum_test_count." >&2
             exit 1
@@ -404,11 +404,10 @@ jobs:
             exit 1
           fi
 
-          node - "$GITHUB_WORKSPACE/apps/api/openapi.yaml" "$report_dir/openapi-zap.yaml" <<'NODE'
-          const fs = require('node:fs');
-          const [source, destination] = process.argv.slice(2);
-          fs.copyFileSync(source, destination);
-          NODE
+          node scripts/check-zap-findings.mjs --prepare-openapi \
+            "$GITHUB_WORKSPACE/apps/api/openapi.yaml" \
+            "$report_dir/openapi-zap.yaml" \
+            "http://localhost:3001/api/v1"
 
           if docker run \
             --name "$zap_container" \

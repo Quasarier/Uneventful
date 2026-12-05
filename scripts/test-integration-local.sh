@@ -197,6 +197,16 @@ run_local_zap_scans() {
     echo "The E2E API did not become ready for the local ZAP scan." >&2
     return 1
   fi
+  metrics_status="$(
+    curl --silent --output /dev/null --write-out '%{http_code}' \
+      http://127.0.0.1:3001/api/v1/metrics
+  )"
+  if [ "$metrics_status" != "404" ]; then
+    cat "$ZAP_TEMP_DIR/api.log" >&2
+    echo "Unauthenticated /api/v1/metrics returned HTTP $metrics_status instead of a masked 404." >&2
+    return 1
+  fi
+  echo "Unauthenticated /api/v1/metrics returned the masked 404."
 
   echo "Starting the built web app for the local ZAP baseline scan..."
   (
@@ -224,15 +234,10 @@ run_local_zap_scans() {
     return 1
   fi
 
-  "$NODE_BIN" - "$REPO_ROOT/apps/api/openapi.yaml" "$ZAP_REPORT_DIR/openapi-zap.yaml" <<'NODE'
-const fs = require('node:fs');
-const [source, destination] = process.argv.slice(2);
-const spec = fs.readFileSync(source, 'utf8').replace(
-  'http://localhost:3001/api/v1',
-  'http://host.docker.internal:3001/api/v1'
-);
-fs.writeFileSync(destination, spec);
-NODE
+  "$NODE_BIN" scripts/check-zap-findings.mjs --prepare-openapi \
+    "$REPO_ROOT/apps/api/openapi.yaml" \
+    "$ZAP_REPORT_DIR/openapi-zap.yaml" \
+    "http://host.docker.internal:3001/api/v1"
 
   echo "Running the blocking OWASP ZAP API scan locally..."
   MSYS_NO_PATHCONV=1 docker run --rm \

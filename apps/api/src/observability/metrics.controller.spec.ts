@@ -36,6 +36,19 @@ describe('MetricsController', () => {
     },
   );
 
+  it('returns the masked 404 when no metrics token is configured', () => {
+    const controller = new MetricsController(new MetricsService(), {
+      get: () => undefined,
+    } as unknown as ConfigService<Environment, true>);
+    const response = createResponse();
+
+    expect(() => controller.getMetrics(createRequest() as never, response as never)).toThrow(
+      NotFoundException,
+    );
+    expect(response.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(response.send).not.toHaveBeenCalled();
+  });
+
   it('returns Prometheus text only for the configured bearer token', () => {
     const metrics = new MetricsService();
     const controller = new MetricsController(metrics, {

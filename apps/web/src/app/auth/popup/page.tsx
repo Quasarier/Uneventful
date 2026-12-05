@@ -1,34 +1,34 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { WEB_ORIGIN } from '@/lib/auth-config';
 
 export default function AuthPopupPage() {
-  const [complete, setComplete] = useState(false);
+  const [status, setStatus] = useState<'success' | 'error' | 'invalid'>('invalid');
 
   useEffect(() => {
-    const opener = window.opener;
-    if (!opener || opener.closed) {
-      setComplete(false);
-      return;
-    }
+    const result = new URLSearchParams(window.location.search).get('status');
+    if (result !== 'success' && result !== 'error') return;
 
-    const status = new URLSearchParams(window.location.search).get('status');
-    opener.postMessage(
-      {
-        type: 'uneventful:auth',
-        success: status === 'success',
-      },
-      WEB_ORIGIN,
-    );
-    setComplete(true);
-    window.close();
+    setStatus(result);
+    if ('BroadcastChannel' in window) {
+      const channel = new BroadcastChannel('uneventful-oauth-completion');
+      channel.postMessage({ type: 'uneventful:oauth-complete', status: result });
+      channel.close();
+    }
+    const closeTimeout = window.setTimeout(() => window.close(), 0);
+    return () => window.clearTimeout(closeTimeout);
   }, []);
 
   return (
     <main>
-      <h1>{complete ? 'Sign-in complete' : 'Return to the sign-in window'}</h1>
-      <p>{complete ? 'You may close this window.' : 'No sign-in window was found.'}</p>
+      <h1>
+        {status === 'success'
+          ? 'Sign-in complete'
+          : status === 'error'
+            ? 'Sign-in failed'
+            : 'Sign-in could not be completed'}
+      </h1>
+      <p>You may close this window and return to the sign-in page.</p>
     </main>
   );
 }

@@ -15,8 +15,8 @@ describe('HTTP security configuration', () => {
     expect(options.methods).toContain('DELETE');
   });
 
-  it('preserves the popup opener while adding Helmet security headers', async () => {
-    expect(helmetOptions.crossOriginOpenerPolicy.policy).toBe('same-origin-allow-popups');
+  it('isolates the opener while adding Helmet security headers', async () => {
+    expect(helmetOptions.crossOriginOpenerPolicy.policy).toBe('same-origin');
 
     const server = createServer((request, response) => {
       helmet(helmetOptions)(request, response, () => {
@@ -33,7 +33,7 @@ describe('HTTP security configuration', () => {
       const response = await fetch(`http://127.0.0.1:${address.port}`);
       expect(response.headers.get('x-content-type-options')).toBe('nosniff');
       expect(response.headers.get('x-frame-options')).toBe('SAMEORIGIN');
-      expect(response.headers.get('cross-origin-opener-policy')).toBe('same-origin-allow-popups');
+      expect(response.headers.get('cross-origin-opener-policy')).toBe('same-origin');
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),

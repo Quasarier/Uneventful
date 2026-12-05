@@ -26,7 +26,7 @@ export class MetricsController {
   @SkipGlobalRateLimit()
   getMetrics(@Req() request: Request, @Res() response: Response): void {
     response.setHeader('Cache-Control', 'no-store');
-    const token = this.config.get('METRICS_BEARER_TOKEN', { infer: true });
+    const token = this.config.get('METRICS_BEARER_TOKEN');
     if (!hasValidBearerToken(request, token)) {
       throw new NotFoundException('Resource not found.');
     }

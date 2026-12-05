@@ -50,6 +50,8 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
     { ListEventsDto },
     { ManualCheckinDto },
     { ManualCheckinLookupDto },
+    { MetricsController },
+    { MetricsService },
     { MyRsvpsController },
     { NotificationDeliveryProcessor },
     { NotificationDeliveryService },
@@ -127,6 +129,8 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
     import('../../src/events/dto/list-events.dto'),
     import('../../src/rsvps/dto/manual-checkin.dto'),
     import('../../src/rsvps/dto/manual-checkin-lookup.dto'),
+    import('../../src/observability/metrics.controller'),
+    import('../../src/observability/metrics.service'),
     import('../../src/rsvps/my-rsvps.controller'),
     import('../../src/notifications/notification-delivery.processor'),
     import('../../src/notifications/notification-delivery.service'),
@@ -227,6 +231,7 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
     AuthRateLimitService,
     ConfigService,
   ]);
+  defineConstructorTypes(MetricsController, [MetricsService, ConfigService]);
   defineConstructorTypes(MyRsvpsController, [RsvpsService]);
   defineConstructorTypes(NotificationDeliveryProcessor, [NotificationDeliveryService]);
   defineConstructorTypes(NotificationDeliveryService, [
@@ -292,6 +297,7 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
   defineMethodTypes(EventsController, 'createImageUpload', [Object, String, CreateImageUploadDto]);
   defineMethodTypes(EventsController, 'confirmImageUpload', [Object, String]);
   defineMethodTypes(EventsController, 'getImage', [Object, String, Object]);
+  defineMethodTypes(MetricsController, 'getMetrics', [Object, Object]);
   defineMethodTypes(AnalyticsController, 'eventAnalytics', [Object, String, AnalyticsQueryDto]);
   defineMethodTypes(AnalyticsController, 'clubAnalytics', [Object, String, AnalyticsQueryDto]);
   defineMethodTypes(AnalyticsController, 'exportAttendees', [Object, String, Object]);

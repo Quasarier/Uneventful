@@ -370,7 +370,7 @@ test('scans tickets online and offline, syncs queued hashes, and clears local da
     await expect(page.getByText(/1 offline scan queued/)).toBeVisible();
     const persistedOfflineData = await page.evaluate(
       () =>
-        new Promise<string>((resolve, reject) => {
+        new Promise<{ manifests: unknown[]; scans: unknown[] }>((resolve, reject) => {
           const request = indexedDB.open('uneventful-checkin', 1);
           request.onerror = () => reject(new Error('Could not inspect scanner storage.'));
           request.onsuccess = () => {
@@ -379,15 +379,30 @@ test('scans tickets online and offline, syncs queued hashes, and clears local da
             const manifests = transaction.objectStore('manifests').getAll();
             const scans = transaction.objectStore('scans').getAll();
             transaction.oncomplete = () => {
-              resolve(JSON.stringify({ manifests: manifests.result, scans: scans.result }));
+              resolve({ manifests: manifests.result, scans: scans.result });
               database.close();
             };
           };
         }),
     );
-    expect(persistedOfflineData).toContain('ticketIdHash');
-    expect(persistedOfflineData).not.toContain(rsvp.ticketToken!);
-    expect(persistedOfflineData).not.toContain(organizerSession.accessToken);
+    const persistedOfflineJson = JSON.stringify(persistedOfflineData);
+    expect(persistedOfflineData.manifests).toHaveLength(1);
+    expect(persistedOfflineData.scans).toHaveLength(1);
+    expect(
+      Object.keys(persistedOfflineData.manifests[0] as Record<string, unknown>).sort(),
+    ).toEqual(['data', 'eventEndAt', 'eventId', 'publicKeys']);
+    expect(Object.keys(persistedOfflineData.scans[0] as Record<string, unknown>).sort()).toEqual([
+      'deviceId',
+      'eventId',
+      'key',
+      'scannedAt',
+      'ticketIdHash',
+    ]);
+    expect(persistedOfflineJson).not.toContain(rsvp.ticketToken!);
+    expect(persistedOfflineJson).not.toContain(organizerSession.accessToken);
+    expect(persistedOfflineJson).not.toMatch(
+      /"ticket(Token|Signature|rsvpId)"|Bearer\s|eyJ[\w-]+\.[\w-]+\.[\w-]+/,
+    );
 
     const syncResponse = page.waitForResponse(
       (response) =>

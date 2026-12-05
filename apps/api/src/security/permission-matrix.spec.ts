@@ -1,4 +1,8 @@
 import 'reflect-metadata';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
   ExecutionContext,
   ForbiddenException,
@@ -97,6 +101,67 @@ function hasAdminGuard(controller: Type<unknown>, handler: HttpRouteMetadata['ha
 }
 
 describe('Nest route permission matrix', () => {
+  it('keeps external OAuth redirects out of the ZAP scan copy only', () => {
+    const temporaryDirectory = mkdtempSync(join(tmpdir(), 'uneventful-zap-contract-'));
+    const sourcePath = resolve(__dirname, '../../openapi.yaml');
+    const destinationPath = join(temporaryDirectory, 'openapi-zap.yaml');
+    const prepareScript = resolve(__dirname, '../../../../scripts/check-zap-findings.mjs');
+    const serverUrl = 'http://host.docker.internal:3001/api/v1';
+
+    try {
+      execFileSync(
+        process.execPath,
+        [prepareScript, '--prepare-openapi', sourcePath, destinationPath, serverUrl],
+        { stdio: 'pipe' },
+      );
+      const source = readFileSync(sourcePath, 'utf8');
+      const prepared = readFileSync(destinationPath, 'utf8'); // eslint-disable-line security/detect-non-literal-fs-filename -- Path is inside this test's private temp directory.
+
+      expect(source).toMatch(/^ {2}\/auth\/google:$/m);
+      expect(source).toMatch(/^ {2}\/auth\/google\/callback:$/m);
+      expect(prepared).not.toMatch(/^ {2}\/auth\/google(?:\/callback)?:$/m);
+      expect(prepared).toContain(`- url: ${serverUrl}`);
+      expect(prepared).toMatch(/^ {2}\/auth\/refresh:$/m);
+      expect(prepared).toMatch(/^ {2}\/events\/\{id\}:$/m);
+    } finally {
+      rmSync(temporaryDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it('documents every runtime HTTP route in the OpenAPI contract', async () => {
+    Object.assign(process.env, testEnvironment);
+    const { AppModule } = await import('../app.module');
+    const routes = collectHttpRoutes(AppModule);
+    const openApi = readFileSync(resolve(__dirname, '../../openapi.yaml'), 'utf8');
+    const documented: string[] = [];
+    let path: string | undefined;
+
+    for (const line of openApi.split(/\r?\n/)) {
+      const pathMatch = line.match(/^ {2}(\/[^:]+):$/);
+      if (pathMatch?.[1]) {
+        path = pathMatch[1];
+        continue;
+      }
+
+      const operationMatch = line.match(/^ {4}(get|post|patch|put|delete|options|head):$/);
+      const method = operationMatch?.[1];
+      if (path && method) {
+        documented.push(`${method.toUpperCase()} ${path.replace(/\{[^}]+\}/g, '{}')}`);
+      }
+    }
+
+    const actual = routes
+      .map(({ key }) => {
+        const separatorIndex = key.indexOf(' ');
+        const method = key.slice(0, separatorIndex);
+        const routePath = key.slice(separatorIndex + 1).replace(/^\/api\/v1/, '');
+        return `${method} ${routePath.replace(/:[^/]+/g, '{}')}`;
+      })
+      .sort((left, right) => left.localeCompare(right));
+
+    expect(documented.sort((left, right) => left.localeCompare(right))).toEqual(actual);
+  }, 30_000);
+
   it('covers every HTTP route and checks all caller classes against the recorded policy', async () => {
     Object.assign(process.env, testEnvironment);
     const { AppModule } = await import('../app.module');

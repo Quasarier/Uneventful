@@ -11,6 +11,53 @@ servers:
   - url: http://localhost:3001/api/v1
     description: Local development
 paths:
+  /auth/google:
+    get:
+      operationId: startGoogleLogin
+      summary: Start the Google OAuth authorization flow
+      security: []
+      responses:
+        '302':
+          description: Redirects to Google's authorization endpoint and sets a short-lived OAuth transaction cookie.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /auth/google/callback:
+    get:
+      operationId: finishGoogleLogin
+      summary: Complete the Google OAuth authorization flow
+      security: []
+      parameters:
+        - in: query
+          name: code
+          schema:
+            type: string
+            maxLength: 4096
+        - in: query
+          name: state
+          schema:
+            type: string
+            minLength: 32
+            maxLength: 256
+        - in: query
+          name: error
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        '303':
+          description: Redirects the popup to the web application's completion page.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /auth/refresh:
     post:
       operationId: refreshSession
@@ -49,6 +96,60 @@ paths:
           description: The session was revoked.
         '403':
           $ref: '#/components/responses/Error'
+  /auth/logout-all:
+    post:
+      operationId: logoutAll
+      summary: Revoke all refresh sessions for the authenticated user
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: All refresh sessions were revoked and the refresh cookie was cleared.
+        '401':
+          $ref: '#/components/responses/Error'
+  /health/live:
+    get:
+      operationId: getLiveness
+      summary: Check whether the API process is running
+      security: []
+      responses:
+        '200':
+          description: The API process is live.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+  /health/ready:
+    get:
+      operationId: getReadiness
+      summary: Check whether required database and Redis services are ready
+      security: []
+      responses:
+        '200':
+          description: Required services are ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+        '503':
+          $ref: '#/components/responses/Error'
+  /metrics:
+    get:
+      operationId: getMetrics
+      summary: Read Prometheus metrics using the dedicated metrics bearer token
+      security:
+        - metricsBearerAuth: []
+      responses:
+        '200':
+          description: Prometheus text exposition.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: Returned when the metrics token is missing or invalid.
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /auth/me:
     get:
       operationId: getCurrentUser
@@ -440,6 +541,154 @@ paths:
           $ref: '#/components/responses/VenueConflict'
         '429':
           $ref: '#/components/responses/RateLimited'
+    delete:
+      operationId: deleteEvent
+      summary: Soft-delete an event and release its venue booking
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      responses:
+        '200':
+          description: The event was deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedEvent'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /events/{id}/submit:
+    post:
+      operationId: submitEvent
+      summary: Submit a draft event for administrative approval
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      responses:
+        '201':
+          description: The event was submitted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /events/{id}/cancel:
+    post:
+      operationId: cancelEvent
+      summary: Cancel an approved event
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      responses:
+        '201':
+          description: The event was cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /events/{id}/image-upload:
+    post:
+      operationId: createEventImageUpload
+      summary: Create a short-lived presigned form for an event image upload
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateImageUploadRequest'
+      responses:
+        '201':
+          description: The upload form was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageUploadForm'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /events/{id}/image-upload/confirm:
+    post:
+      operationId: confirmEventImageUpload
+      summary: Validate and publish an uploaded event image
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      responses:
+        '201':
+          description: The image was validated and attached to the event.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /events/{id}/image:
+    get:
+      operationId: getEventImage
+      summary: Retrieve a sanitized event image
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      responses:
+        '200':
+          description: The image bytes with a validated image media type.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+            X-Content-Type-Options:
+              schema:
+                type: string
+                const: nosniff
+            Cache-Control:
+              schema:
+                type: string
+                const: private, no-store
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /events/{id}/approve:
     post:
       operationId: approveEvent
@@ -483,20 +732,6 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
         '409':
-          $ref: '#/components/responses/Error'
-        '429':
-          $ref: '#/components/responses/RateLimited'
-    delete:
-      operationId: deleteEvent
-      summary: Soft-delete an event and release its venue booking
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/EventId'
-      responses:
-        '200':
-          description: The event was deleted.
-        '404':
           $ref: '#/components/responses/Error'
         '429':
           $ref: '#/components/responses/RateLimited'
@@ -1726,6 +1961,10 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+    metricsBearerAuth:
+      type: http
+      scheme: bearer
+      description: The configured METRICS_BEARER_TOKEN, not an access token.
   parameters:
     EventId:
       in: path
@@ -1840,6 +2079,55 @@ components:
           schema:
             $ref: '#/components/schemas/VenueConflict'
   schemas:
+    HealthStatus:
+      type: object
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          const: ok
+      required: [status]
+    DeletedEvent:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          const: DELETED
+      required: [id, status]
+    CreateImageUploadRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        contentType:
+          type: string
+          enum: [image/jpeg, image/png, image/webp]
+        size:
+          type: integer
+          minimum: 1
+          maximum: 5242880
+      required: [contentType, size]
+    ImageUploadForm:
+      type: object
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          format: uri
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+        expiresIn:
+          type: integer
+          const: 300
+        maxSizeBytes:
+          type: integer
+          const: 5242880
+      required: [url, fields, expiresIn, maxSizeBytes]
     ApiError:
       type: object
       properties:

@@ -22,7 +22,7 @@ import { buildNotificationEmail } from './notification-template';
 import { UnsubscribeService } from './unsubscribe.service';
 import { defaultNotificationPreference } from './notification.types';
 import {
-  isSafePushEndpoint,
+  resolveSafePushEndpoint,
   PushEndpointResolutionError,
   type PushHostLookup,
 } from './push-endpoint';
@@ -313,16 +313,16 @@ export class NotificationDeliveryService {
         p256dh: this.subscriptionCrypto.decrypt(storedSubscription.p256dh),
         auth: this.subscriptionCrypto.decrypt(storedSubscription.auth),
       };
-      let safe: boolean;
+      let resolution;
       try {
-        safe = await isSafePushEndpoint(subscription.endpoint, this.hostLookup);
+        resolution = await resolveSafePushEndpoint(subscription.endpoint, this.hostLookup);
       } catch (error) {
         if (error instanceof PushEndpointResolutionError) {
           throw new Error('Push endpoint resolution failed.', { cause: error });
         }
         throw error;
       }
-      if (!safe) {
+      if (!resolution) {
         await this.prisma.pushSubscription.deleteMany({ where: { id: subscription.id } });
         continue;
       }
@@ -332,7 +332,12 @@ export class NotificationDeliveryService {
         keys: { p256dh: subscription.p256dh, auth: subscription.auth },
       };
       try {
-        await this.pushProvider.send(data, payload, `${delivery.id}:${subscription.id}`);
+        await this.pushProvider.send(
+          data,
+          payload,
+          `${delivery.id}:${subscription.id}`,
+          resolution,
+        );
         sent = true;
       } catch (error) {
         if (pushStatusCode(error) === 404 || pushStatusCode(error) === 410) {

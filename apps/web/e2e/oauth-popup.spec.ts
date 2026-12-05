@@ -4,45 +4,47 @@ const webOrigin = process.env.NEXT_PUBLIC_WEB_ORIGIN ?? 'http://localhost:3000';
 const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:3001/api/v1';
 const authStartUrl = `${apiBaseUrl}/auth/google`;
 const refreshUrl = `${apiBaseUrl}/auth/refresh`;
-const authMessage = { type: 'uneventful:auth', success: true };
 
-test('rejects a matching popup source when the message origin is spoofed', async ({ page }) => {
+test('does not trust an OAuth completion signal without a valid API session', async ({ page }) => {
   let refreshRequests = 0;
-  await page
-    .context()
-    .route(authStartUrl, (route) =>
-      route.fulfill({ status: 200, contentType: 'text/html', body: 'Mock OAuth' }),
-    );
-  await page.context().route(refreshUrl, (route) => {
-    refreshRequests += 1;
-    return route.fulfill({ status: 401 });
-  });
-  await page.context().route('https://attacker.example.invalid/**', (route) =>
+  await page.context().route(authStartUrl, (route) =>
     route.fulfill({
       status: 200,
+      headers: { 'cross-origin-opener-policy': 'same-origin' },
       contentType: 'text/html',
-      body: `<script>window.opener.postMessage(${JSON.stringify(authMessage)}, ${JSON.stringify(webOrigin)});</script>`,
+      body: 'Mock OAuth',
     }),
   );
+  await page.context().route(refreshUrl, (route) => {
+    refreshRequests += 1;
+    return route.fulfill({ status: 401 });
+  });
   await page.goto('/');
 
   const popupPromise = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Continue with Google' }).click();
-  const popup = await popupPromise;
-  await popup.goto('https://attacker.example.invalid/attack');
+  await popupPromise;
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel('uneventful-oauth-completion');
+    channel.postMessage({ type: 'uneventful:oauth-complete', status: 'success' });
+    channel.close();
+  });
 
-  await expect(page.getByRole('status')).toHaveText('Waiting for Google sign-in.');
-  await expect.poll(() => refreshRequests).toBe(0);
-  expect(new URL(popup.url()).origin).toBe('https://attacker.example.invalid');
+  await expect(page.getByRole('status')).toHaveText('Sign-in failed. Please try again.');
+  await expect.poll(() => refreshRequests).toBe(1);
 });
 
-test('rejects a correct-origin message whose source is not the opened popup', async ({ page }) => {
+test('handles OAuth cancellation without requesting a session', async ({ page }) => {
   let refreshRequests = 0;
-  await page
-    .context()
-    .route(authStartUrl, (route) =>
-      route.fulfill({ status: 200, contentType: 'text/html', body: 'Mock OAuth' }),
-    );
+  await page.context().route(authStartUrl, (route) =>
+    route.fulfill({
+      status: 303,
+      headers: {
+        'cross-origin-opener-policy': 'same-origin',
+        location: `${webOrigin}/auth/popup?status=error`,
+      },
+    }),
+  );
   await page.context().route(refreshUrl, (route) => {
     refreshRequests += 1;
     return route.fulfill({ status: 401 });
@@ -52,32 +54,22 @@ test('rejects a correct-origin message whose source is not the opened popup', as
   const popupPromise = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Continue with Google' }).click();
   const popup = await popupPromise;
-  await popup.waitForLoadState();
-  await page.evaluate(
-    ({ message, origin }) => {
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: message,
-          origin,
-          source: window,
-        }),
-      );
-    },
-    { message: authMessage, origin: webOrigin },
-  );
 
-  await expect(page.getByRole('status')).toHaveText('Waiting for Google sign-in.');
-  await expect.poll(() => refreshRequests).toBe(0);
-  expect(popup.isClosed()).toBe(false);
+  await expect(page.getByRole('status')).toHaveText('Sign-in failed. Please try again.');
+  await expect.poll(() => popup.isClosed()).toBe(true);
+  expect(refreshRequests).toBe(0);
 });
 
-test('fetches the session from the API only after a trusted popup success', async ({ page }) => {
+test('loads the session after OAuth completes without relying on window.opener', async ({
+  page,
+}) => {
   let refreshRequests = 0;
   const csrfHeaders: string[] = [];
   await page.context().route(authStartUrl, (route) =>
     route.fulfill({
       status: 303,
       headers: {
+        'cross-origin-opener-policy': 'same-origin',
         location: `${webOrigin}/auth/popup?status=success`,
       },
     }),
@@ -100,23 +92,13 @@ test('fetches the session from the API only after a trusted popup success', asyn
     });
   });
   await page.goto('/');
-  await page.evaluate(() => {
-    window.addEventListener('message', (event) => {
-      if (event.origin === window.location.origin) {
-        document.documentElement.dataset.authMessage = JSON.stringify(event.data);
-      }
-    });
-  });
 
   const popupPromise = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Continue with Google' }).click();
-  await popupPromise;
+  const popup = await popupPromise;
 
   await expect(page.getByRole('status')).toHaveText('Signed in.');
-  await expect(page.locator('html')).toHaveAttribute(
-    'data-auth-message',
-    JSON.stringify(authMessage),
-  );
+  await expect.poll(() => popup.isClosed()).toBe(true);
   expect(refreshRequests).toBe(1);
   expect(csrfHeaders).toEqual(['1']);
 });

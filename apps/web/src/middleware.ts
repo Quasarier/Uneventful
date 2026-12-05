@@ -56,9 +56,6 @@ export function middleware(request: NextRequest) {
       ? 'camera=(self), microphone=(), geolocation=()'
       : 'camera=(), microphone=(), geolocation=()',
   );
-  if (request.nextUrl.pathname === '/auth/popup') {
-    response.headers.set('Cross-Origin-Opener-Policy', 'unsafe-none');
-  }
   if (production) {
     response.headers.set('Strict-Transport-Security', 'max-age=31536000');
   }

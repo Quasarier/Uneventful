@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as webPush from 'web-push';
 import type { Environment } from '../config/environment';
+import { createPinnedPushAgent, type SafePushEndpointResolution } from './push-endpoint';
 
 export interface PushSubscriptionData {
   endpoint: string;
@@ -20,6 +21,7 @@ export interface PushProvider {
     subscription: PushSubscriptionData,
     payload: NotificationPushPayload,
     idempotencyKey: string,
+    resolution: SafePushEndpointResolution,
   ): Promise<void>;
 }
 
@@ -43,6 +45,7 @@ export class VapidPushProvider implements PushProvider {
     subscription: PushSubscriptionData,
     payload: NotificationPushPayload,
     idempotencyKey: string,
+    resolution: SafePushEndpointResolution,
   ): Promise<void> {
     if (!this.configured) {
       throw new Error('Web Push is not configured.');
@@ -52,6 +55,7 @@ export class VapidPushProvider implements PushProvider {
       TTL: 3_600,
       urgency: 'normal',
       topic,
+      agent: createPinnedPushAgent(resolution),
     });
   }
 }
