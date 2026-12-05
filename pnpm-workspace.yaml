@@ -1,2 +1,9 @@
+minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  - cross-spawn
+  - engine.io
+  - ws
+  - minimatch
+
 packages:
   - apps/*
