@@ -80,7 +80,9 @@ data stores over TLS.
 
 The API validates PostgreSQL pool size and idle/connect timeouts, plus the
 Redis client timeout/retry settings. Defaults are 10 PostgreSQL connections
-per API process, 10 seconds idle timeout, and 5 seconds to connect. Redis has
+per API process, 10 seconds idle timeout, and 15 seconds to acquire a pool
+connection. This leaves headroom below the RSVP transaction's 30-second
+acquisition limit while avoiding premature errors during short bursts. Redis has
 one connection per instantiated Redis client; `REDIS_MAX_CLIENTS` is the
 server-side `maxclients` ceiling (256 by default), not a client-side pool.
 Monitor actual client counts before increasing it.

@@ -50,7 +50,7 @@ const environmentSchema = z
       .int()
       .min(250)
       .max(60_000)
-      .default(5_000),
+      .default(15_000),
     REDIS_URL: z
       .string()
       .url()

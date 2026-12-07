@@ -461,7 +461,7 @@ describe('validateEnvironment', () => {
     expect(validateEnvironment(validEnvironment)).toMatchObject({
       DATABASE_POOL_MAX: 10,
       DATABASE_POOL_IDLE_TIMEOUT_MS: 10_000,
-      DATABASE_POOL_CONNECTION_TIMEOUT_MS: 5_000,
+      DATABASE_POOL_CONNECTION_TIMEOUT_MS: 15_000,
       REDIS_MAX_CLIENTS: 256,
       REDIS_CONNECT_TIMEOUT_MS: 5_000,
       REDIS_MAX_RETRIES_PER_REQUEST: 1,
