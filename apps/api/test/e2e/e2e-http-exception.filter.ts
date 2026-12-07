@@ -32,11 +32,18 @@ function safeErrorDetails(exception: unknown): Record<string, string> {
     errorType:
       exception instanceof Error ? (safeIdentifier(exception.name) ?? 'Error') : 'UnknownError',
   };
+  if (
+    exception instanceof Error &&
+    exception.message === 'timeout exceeded when trying to connect'
+  ) {
+    details.errorCode = 'DATABASE_POOL_CONNECTION_TIMEOUT';
+  }
   if (!isRecord(exception)) {
     return details;
   }
 
   if (
+    !details.errorCode &&
     typeof exception.code === 'string' &&
     (/^P\d{4}$/.test(exception.code) || /^[0-9A-Z]{5}$/.test(exception.code))
   ) {

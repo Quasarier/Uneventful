@@ -46,7 +46,7 @@ export default defineConfig({
         DATABASE_POOL_MAX: process.env.DATABASE_POOL_MAX ?? '10',
         DATABASE_POOL_IDLE_TIMEOUT_MS: process.env.DATABASE_POOL_IDLE_TIMEOUT_MS ?? '10000',
         DATABASE_POOL_CONNECTION_TIMEOUT_MS:
-          process.env.DATABASE_POOL_CONNECTION_TIMEOUT_MS ?? '5000',
+          process.env.DATABASE_POOL_CONNECTION_TIMEOUT_MS ?? '15000',
         PORT: apiPort,
         REDIS_URL: redisUrl,
         REDIS_CONNECT_TIMEOUT_MS: process.env.REDIS_CONNECT_TIMEOUT_MS ?? '5000',

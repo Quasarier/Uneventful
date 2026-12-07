@@ -72,4 +72,17 @@ describe('E2eHttpExceptionFilter', () => {
     expect(output).not.toHaveBeenCalled();
     output.mockRestore();
   });
+
+  it('classifies database pool timeouts without logging the error message', () => {
+    const filter = new E2eHttpExceptionFilter();
+    const { host } = createHttpHost();
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+
+    filter.catch(new Error('timeout exceeded when trying to connect'), host as never);
+
+    const loggedOutput = output.mock.calls.map(([chunk]) => String(chunk)).join('');
+    expect(loggedOutput).toContain('"errorCode":"DATABASE_POOL_CONNECTION_TIMEOUT"');
+    expect(loggedOutput).not.toContain('timeout exceeded when trying to connect');
+    output.mockRestore();
+  });
 });
