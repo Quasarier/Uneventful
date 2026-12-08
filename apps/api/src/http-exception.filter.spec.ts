@@ -52,6 +52,30 @@ describe('HttpExceptionFilter', () => {
     });
   });
 
+  it('returns a retryable service-unavailable response for database pool exhaustion', () => {
+    const filter = new HttpExceptionFilter();
+    const { host, response } = createHttpHost('/api/v1/events');
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    try {
+      filter.catch(new Error('timeout exceeded when trying to connect'), host as never);
+
+      expect(response.status).toHaveBeenCalledWith(503);
+      expect(response.setHeader).toHaveBeenCalledWith('Retry-After', '5');
+      expect(response.json).toHaveBeenCalledWith({
+        statusCode: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Internal server error',
+        path: '/unmatched',
+      });
+      expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).not.toContain(
+        'timeout exceeded when trying to connect',
+      );
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it('returns a correlation ID and logs only scrubbed metadata for an unhandled server error', () => {
     const filter = new HttpExceptionFilter();
     const { host, response } = createHttpHost('/api/v1/me/data-export/student@example.edu');
