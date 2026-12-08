@@ -27,6 +27,7 @@ import type { Environment } from '../config/environment';
 import { AnalyticsQueryDto } from './dto/analytics-query.dto';
 import { RecommendationPreferenceDto } from './dto/recommendation-preference.dto';
 import { AnalyticsService } from './analytics.service';
+import { ExportAttendeesQueryDto } from './dto/export-attendees-query.dto';
 
 const analyticsLimitMessages: RateLimitMessages = {
   exceeded: 'Too many analytics requests. Try again later.',
@@ -89,6 +90,7 @@ export class AnalyticsController {
   async exportAttendees(
     @Req() request: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) eventId: string,
+    @Query() query: ExportAttendeesQueryDto,
     @Res() response: Response,
   ): Promise<void> {
     const principal = requireMaskedPrincipal(request, 'Event not found.');
@@ -99,7 +101,12 @@ export class AnalyticsController {
       60 * 60_000,
       exportLimitMessages,
     );
-    const result = await this.analytics.exportAttendees(principal, eventId);
+    const result = await this.analytics.exportAttendees(
+      principal,
+      eventId,
+      request.ip || request.socket.remoteAddress || '',
+      query.includeCancelled === 'true',
+    );
     response.status(200).set({
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="${result.filename}"`,
@@ -157,7 +164,11 @@ export class AnalyticsController {
   ) {
     const principal = requirePrincipal(request);
     await this.consumeRecommendationLimit(principal);
-    return this.analytics.followClub(principal, clubId);
+    return this.analytics.followClub(
+      principal,
+      clubId,
+      request.ip || request.socket.remoteAddress || '',
+    );
   }
 
   @Delete('clubs/:id/follow')
@@ -169,7 +180,11 @@ export class AnalyticsController {
   ) {
     const principal = requirePrincipal(request);
     await this.consumeRecommendationLimit(principal);
-    return this.analytics.unfollowClub(principal, clubId);
+    return this.analytics.unfollowClub(
+      principal,
+      clubId,
+      request.ip || request.socket.remoteAddress || '',
+    );
   }
 
   private consumeAnalyticsLimit(principal: AuthPrincipal): Promise<void> {

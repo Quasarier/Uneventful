@@ -367,14 +367,24 @@ export class AnalyticsService {
     );
   }
 
-  async exportAttendees(actor: AuthPrincipal, eventId: string): Promise<CsvExport> {
+  async exportAttendees(
+    actor: AuthPrincipal,
+    eventId: string,
+    actorIp: string,
+    includeCancelledRequested = false,
+  ): Promise<CsvExport> {
     const event = await this.authorizeEvent(actor, eventId);
-    const rowCount = await this.prisma.rsvp.count({ where: { eventId } });
+    const includeCancelled = actor.role === 'ADMIN' && includeCancelledRequested;
+    const where = {
+      eventId,
+      ...(!includeCancelled ? { status: { not: RsvpStatus.CANCELLED } } : {}),
+    };
+    const rowCount = await this.prisma.rsvp.count({ where });
     if (rowCount > MAX_EXPORT_ROWS) {
       throw new PayloadTooLargeException('The attendee export exceeds the 2,000-row limit.');
     }
     const attendees = await this.prisma.rsvp.findMany({
-      where: { eventId },
+      where,
       orderBy: [{ createdAt: 'asc' }, { userId: 'asc' }],
       take: MAX_EXPORT_ROWS,
       select: {
@@ -397,10 +407,15 @@ export class AnalyticsService {
     await this.prisma.auditLog.create({
       data: {
         actorId: actor.id,
+        actorIp,
         action: 'EVENT_ATTENDEES_EXPORTED',
         entityType: 'Event',
         entityId: eventId,
-        metadata: { rowCount: attendees.length, exportedAt: new Date().toISOString() },
+        metadata: {
+          rowCount: attendees.length,
+          exportedAt: new Date().toISOString(),
+          includeCancelled,
+        },
       },
     });
     const header = '\uFEFF' + csvRow(['Display name', 'Status', 'Check-in time']);
@@ -408,7 +423,6 @@ export class AnalyticsService {
       yield header;
       for (const attendee of attendees) {
         yield csvRow([
-          actor.role === 'ADMIN' ||
           attendee.user?.privacyConsents[0]?.action === NotificationConsentAction.GRANTED
             ? [attendee.user?.firstName, attendee.user?.lastName]
                 .filter((part): part is string => Boolean(part))
@@ -468,7 +482,11 @@ export class AnalyticsService {
     return { personalized: dto.personalized };
   }
 
-  async followClub(actor: AuthPrincipal, clubId: string): Promise<{ followed: true }> {
+  async followClub(
+    actor: AuthPrincipal,
+    clubId: string,
+    actorIp: string,
+  ): Promise<{ followed: true }> {
     if (actor.role !== 'STUDENT') throw new NotFoundException('Club not found.');
     await this.prisma.$transaction(async (tx) => {
       const club = await tx.club.findFirst({
@@ -484,6 +502,7 @@ export class AnalyticsService {
       await tx.auditLog.create({
         data: {
           actorId: actor.id,
+          actorIp,
           action: 'CLUB_FOLLOWED',
           entityType: 'Club',
           entityId: clubId,
@@ -494,7 +513,11 @@ export class AnalyticsService {
     return { followed: true };
   }
 
-  async unfollowClub(actor: AuthPrincipal, clubId: string): Promise<{ followed: false }> {
+  async unfollowClub(
+    actor: AuthPrincipal,
+    clubId: string,
+    actorIp: string,
+  ): Promise<{ followed: false }> {
     if (actor.role !== 'STUDENT') throw new NotFoundException('Club not found.');
     await this.prisma.$transaction(async (tx) => {
       const club = await tx.club.findFirst({
@@ -506,6 +529,7 @@ export class AnalyticsService {
       await tx.auditLog.create({
         data: {
           actorId: actor.id,
+          actorIp,
           action: 'CLUB_UNFOLLOWED',
           entityType: 'Club',
           entityId: clubId,
