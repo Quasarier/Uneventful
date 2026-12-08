@@ -21,6 +21,7 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
     { AnalyticsController },
     { AnalyticsService },
     { AnalyticsQueryDto },
+    { ExportAttendeesQueryDto },
     { RecommendationPreferenceDto },
     { AuthController },
     { AuthRateLimitService },
@@ -100,6 +101,7 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
     import('../../src/analytics/analytics.controller'),
     import('../../src/analytics/analytics.service'),
     import('../../src/analytics/dto/analytics-query.dto'),
+    import('../../src/analytics/dto/export-attendees-query.dto'),
     import('../../src/analytics/dto/recommendation-preference.dto'),
     import('../../src/auth/auth.controller'),
     import('../../src/auth/auth-rate-limit.service'),
@@ -300,7 +302,12 @@ export async function installDecoratorMetadataForTsx(): Promise<void> {
   defineMethodTypes(MetricsController, 'getMetrics', [Object, Object]);
   defineMethodTypes(AnalyticsController, 'eventAnalytics', [Object, String, AnalyticsQueryDto]);
   defineMethodTypes(AnalyticsController, 'clubAnalytics', [Object, String, AnalyticsQueryDto]);
-  defineMethodTypes(AnalyticsController, 'exportAttendees', [Object, String, Object]);
+  defineMethodTypes(AnalyticsController, 'exportAttendees', [
+    Object,
+    String,
+    ExportAttendeesQueryDto,
+    Object,
+  ]);
   defineMethodTypes(AnalyticsController, 'recommendations', [Object]);
   defineMethodTypes(AnalyticsController, 'getRecommendationPreference', [Object]);
   defineMethodTypes(AnalyticsController, 'updateRecommendationPreference', [

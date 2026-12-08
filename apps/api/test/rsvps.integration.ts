@@ -1075,6 +1075,9 @@ describe('RSVP PostgreSQL concurrency integration', () => {
     await Promise.all(
       hostileNames.map((_name, index) => createRsvpWithTicket(primaryEventId, studentId(index))),
     );
+    await createRsvpWithTicket(primaryEventId, studentId(6));
+    const cancellation = await requestAs(studentId(6), 'DELETE', `/events/${primaryEventId}/rsvp`);
+    expect(cancellation.status).toBe(200);
     const response = await requestAs(
       organizerId,
       'GET',
@@ -1092,6 +1095,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
     expect(csv).toContain('"\'@SUM(A1:A1) Fixture 3","GOING",""');
     expect(csv).toContain(`"'\t1+1 Fixture 4","GOING",""`);
     expect(csv).toContain(`"' 1+1 Fixture 5","GOING",""`);
+    expect(csv).not.toContain('CANCELLED');
     for (const id of studentIds.slice(0, hostileNames.length)) {
       expect(csv).not.toContain(id);
     }
@@ -1103,6 +1107,21 @@ describe('RSVP PostgreSQL concurrency integration', () => {
       },
     });
     expect(audit.metadata).toMatchObject({ rowCount: hostileNames.length });
+    expect(audit.actorIp).toBeTruthy();
+
+    const adminExport = await requestAs(
+      adminId,
+      'GET',
+      `/events/${primaryEventId}/attendees/export?includeCancelled=true`,
+    );
+    const adminCsv = await adminExport.text();
+    expect(adminExport.status).toBe(200);
+    expect(adminCsv).toContain('"Private attendee","CANCELLED",""');
+    const adminAudit = await appPrisma.auditLog.findFirstOrThrow({
+      where: { actorId: adminId, action: 'EVENT_ATTENDEES_EXPORTED', entityId: primaryEventId },
+    });
+    expect(adminAudit.actorIp).toBeTruthy();
+    expect(adminAudit.metadata).toMatchObject({ includeCancelled: true, rowCount: 7 });
   });
 
   it('rejects attendee exports above the hard row cap', async () => {
@@ -1333,12 +1352,22 @@ describe('RSVP PostgreSQL concurrency integration', () => {
     expect(followingResponse.status).toBe(200);
     const followResponse = await requestAs(studentId(1), 'POST', `/clubs/${clubId}/follow`);
     expect(followResponse.status).toBe(201);
+    const followAudit = await appPrisma.auditLog.findFirstOrThrow({
+      where: { actorId: studentId(1), action: 'CLUB_FOLLOWED', entityId: clubId },
+    });
+    expect(followAudit.actorIp).toBeTruthy();
     const followedRecommendations = await requestAs(studentId(1), 'GET', '/recommendations');
     const followed: { data: Array<{ event: { id: string }; reason: string }> } =
       await followedRecommendations.json();
     expect(followed.data.find(({ event }) => event.id === preferredCandidateId)?.reason).toBe(
       'Popular in clubs you follow',
     );
+    const unfollowResponse = await requestAs(studentId(1), 'DELETE', `/clubs/${clubId}/follow`);
+    expect(unfollowResponse.status).toBe(200);
+    const unfollowAudit = await appPrisma.auditLog.findFirstOrThrow({
+      where: { actorId: studentId(1), action: 'CLUB_UNFOLLOWED', entityId: clubId },
+    });
+    expect(unfollowAudit.actorIp).toBeTruthy();
 
     const beforeRsvp = await requestAs(studentId(2), 'GET', '/recommendations');
     const beforeRsvpData: { data: Array<{ event: { id: string } }> } = await beforeRsvp.json();
@@ -2191,11 +2220,53 @@ describe('RSVP PostgreSQL concurrency integration', () => {
         },
       }),
     ).toBe(2);
+    const lookupAudit = await appPrisma.auditLog.findFirstOrThrow({
+      where: {
+        actorId: organizerId,
+        entityId: primaryEventId,
+        action: 'CHECKIN_ATTENDEE_LOOKUP',
+      },
+    });
+    expect(lookupAudit.actorIp).toBeTruthy();
     expect(
       await appPrisma.auditLog.count({
         where: { actorId: organizerId, action: 'CHECKIN_MANUAL', entityId: { not: null } },
       }),
     ).toBe(1);
+  });
+
+  it('does not match opted-out attendees in manual lookup but still accepts their ticket scans', async () => {
+    const rsvp = await createRsvpWithTicket(primaryEventId, studentId(0));
+    await grantAttendeeNameVisibility([studentId(0)]);
+    await appPrisma.privacyConsent.create({
+      data: {
+        userId: studentId(0),
+        type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY,
+        action: NotificationConsentAction.OPTED_OUT,
+        source: 'integration-test',
+      },
+    });
+
+    const optedOutResponse = await requestAs(
+      organizerId,
+      'GET',
+      `/events/${primaryEventId}/checkins/lookup?q=Student0`,
+    );
+    const noMatchResponse = await requestAs(
+      organizerId,
+      'GET',
+      `/events/${primaryEventId}/checkins/lookup?q=NoSuchAttendee`,
+    );
+    expect(optedOutResponse.status).toBe(200);
+    expect(noMatchResponse.status).toBe(200);
+    await expect(optedOutResponse.json()).resolves.toEqual(await noMatchResponse.json());
+
+    const scan = await requestAs(organizerId, 'POST', `/events/${primaryEventId}/checkins`, {
+      ticket: rsvp.ticketToken,
+      deviceId: randomUUID(),
+    });
+    expect(scan.status).toBe(201);
+    await expect(scan.json()).resolves.toMatchObject({ status: 'VALID' });
   });
 
   it('masks every check-in route from students and organizers outside the event club', async () => {
