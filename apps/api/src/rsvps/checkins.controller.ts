@@ -96,7 +96,12 @@ export class CheckinsController {
   ) {
     const actor = requirePrincipal(request);
     await this.consumeRateLimit(actor);
-    return this.checkins.lookup(eventId, actor, query);
+    return this.checkins.lookup(
+      eventId,
+      actor,
+      query,
+      request.ip || request.socket.remoteAddress || '',
+    );
   }
 
   @Post(':id/checkins/manual')
