@@ -1,199 +1,217 @@
-# Security Review Findings
+# Independent Application Security Review — Findings & Verification
 
-Review scope: independent repository review of the Uneventful application and
-security documentation. Following the user's selection to fix all findings,
-this follow-up made minimal source, test, contract, and dependency updates, and
-reran local checks. No commit was created.
+**Audit Date:** 2026-12-07  
+**Scope:** Independent review of `apps/api`, `apps/web`, Prisma schema/migrations/scripts, `infra/`, `.github/workflows/ci.yml`, and security/operations documentation (`docs/security-baseline.md`, `docs/data-inventory.md`, `docs/threat-model.md`, `docs/runbooks/*`).
 
-## SEC-001 — Production permits unencrypted database and Redis connections
+---
+
+## 1. Security Findings
+
+### F-01: Opted-out attendee existence disclosure in manual check-in lookup
+
+- **Severity:** High
+- **Mapping:** OWASP ASVS V4.2.1, V8.3.1 | OWASP API Security Top 10: API3:2023 (Broken Object Property Level Authorization)
+- **Confidence:** Confirmed (code inspection + live HTTP/DB reproduction)
+- **Affected Code:** [checkins.repository.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/rsvps/checkins.repository.ts#L200-L281)
+- **Evidence & Reproduction:**
+  `privacy_consents` is an append-only table (`privacy.service.ts:266-277`). When an organizer calls `GET /api/v1/events/:id/checkins/lookup?q=<name>`, `CheckinsRepository.lookup` filters non-admin callers with:
+  ```ts
+  privacyConsents: {
+    some: {
+      type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY,
+      action: NotificationConsentAction.GRANTED,
+    },
+  }
+  ```
+  (`checkins.repository.ts:219-225`). Because `some:` evaluates true if **any** historical row was `GRANTED`, a user who previously granted `ATTENDEE_NAME_VISIBILITY` and later appended `OPTED_OUT` is still matched against `firstName`/`lastName` for `query.q`, and returned with `displayName: 'Private attendee'` (`checkins.repository.ts:269-274`).
+  - **Live probe reproduction (Probe 4):** Inserted `ATTENDEE_NAME_VISIBILITY = GRANTED` for student `stu0` (`lastName = OptOutProbe_<id>`), created an RSVP (`GOING`), then appended `ATTENDEE_NAME_VISIBILITY = OPTED_OUT`. Calling `GET /api/v1/events/:id/checkins/lookup?q=OptOutProbe_<id>` as club organizer `orgA` returned HTTP `200` with `total: 1` and `[{"rsvpId":"...","displayName":"Private attendee","status":"GOING","checkedInAt":null}]`, confirming by name search that the named opted-out student is attending.
+- **Impact:** An organizer can query opted-out students by name and definitively confirm their attendance at an event, bypassing attendee-name visibility opt-out.
+- **Recommended Fix:** Filter against the **latest** `ATTENDEE_NAME_VISIBILITY` consent row per user (e.g., evaluate the latest consent via SQL `DISTINCT ON (user_id)` / correlated subquery requiring `action = 'GRANTED'`, or store a materialized `attendee_name_visible` state updated transactionally alongside `privacy_consents` appends), and never search `firstName`/`lastName` on users whose latest consent is not `GRANTED` for non-admin actors.
+
+---
+
+### F-02: Concurrent organizer membership grant/revoke corrupts `user.role` vs active `OFFICER` membership
 
 - **Severity:** Medium
-- **Confidence:** 8/10
-- **Status:** Resolved in the current code. Production requires verified
-  PostgreSQL and Redis TLS; deployment trust chains and managed-service
-  settings remain unverified.
-- **Affected files and lines:**
-  - Original behavior: `apps/api/src/config/environment.ts:54-67,286-360`;
-    `apps/api/src/config/environment.spec.ts:42-48,379`
-  - Remediation: `apps/api/src/config/environment.ts:292-303`;
-    `apps/api/src/config/environment.spec.ts:390-405`;
-    `apps/api/src/database/prisma.service.ts:7-20`;
-    `apps/api/src/rsvps/redis-connection.ts:1-12`
-  - Baseline TLS requirement: `docs/security-baseline.md:224`
-  - Data-inventory deployment caveat: `docs/data-inventory.md:72-77`
-- **Evidence:** At review time, production configuration accepted `redis://`
-  and PostgreSQL URLs without a verified TLS requirement. Redis TLS was
-  conditional on `rediss://`, and PostgreSQL did not receive explicit TLS
-  options. The original fixture and acceptance test demonstrated acceptance.
-  The working-tree fix now requires PostgreSQL `sslmode=verify-full` and
-  Redis `rediss://`, and explicitly configures certificate verification for
-  both clients.
-- **Reproduction:** In an isolated test environment, use the production
-  plaintext values from the original production fixture and run the
-  configuration validation. Before remediation it was accepted; after
-  remediation, `environment.spec.ts` asserts these configurations are
-  rejected. Do not use production credentials or connect to a real service
-  to reproduce.
-- **Impact:** If the application-to-database or application-to-Redis network
-  path is observable or modifiable by an attacker, service credentials and
-  application data may be exposed or traffic may be tampered with. The review
-  did not establish that any current deployment actually uses plaintext
-  transport; the confirmed defect is that production configuration does not
-  prevent it.
-- **Recommended fix:** Require `rediss://` with certificate verification for
-  Redis in production. Require verified TLS for PostgreSQL (for example,
-  certificate-validated SSL options), and add configuration tests that reject
-  plaintext and unverified connections. Keep local/test exceptions explicitly
-  scoped to non-production environments.
-- **Verification after fix:** Previously recorded focused TLS tests passed
-  (3 files / 63 tests), as did the API unit suite (45 files / 259 tests),
-  typecheck, and changed-file lint. They were not rerun in this follow-up.
-  The current integration run used disposable local PostgreSQL and Redis
-  services and passed 138/138 tests. None of these checks proves a live
-  deployment's CA trust chain or network configuration.
+- **Mapping:** OWASP ASVS V4.1.5, V11.1.4 | OWASP API Security Top 10: API5:2023, API6:2023
+- **Confidence:** Confirmed (code inspection + live concurrent API reproduction)
+- **Affected Code:** [admin.service.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/admin/admin.service.ts#L513-L728)
+- **Evidence & Reproduction:**
+  Neither `grantOrganizerMembership` (`admin.service.ts:513-623`) nor `revokeOrganizerMembership` (`admin.service.ts:625-728`) acquires a row lock (`FOR UPDATE`) on `users` or `ADMIN_MUTATION_LOCK`. If an `ORGANIZER` with one active club (`clubA`) simultaneously receives a grant for `clubB` and a revocation for `clubA`:
+  - `grantOrganizerMembership` reads `user.role === 'ORGANIZER'`, upserts `clubB` as `ACTIVE`/`OFFICER`, and enters the `else` branch (`admin.service.ts:596-616`) leaving `user.role` untouched.
+  - Concurrently under Read Committed isolation, `revokeOrganizerMembership` does not see `grant`'s uncommitted `clubB` upsert, counts `remainingMemberships === 0` (`admin.service.ts:671-678`), and demotes `user.role` to `STUDENT` (`admin.service.ts:681`).
+  - **Live probe reproduction (Probe 7):** Concurrent `POST /api/v1/admin/users/:id/organizer-memberships/:clubB` and `DELETE /api/v1/admin/users/:id/organizer-memberships/:clubA` on attempt 0 both succeeded (`201` and `200`), leaving `users.role = 'STUDENT'` in PostgreSQL while `club_memberships` contained `{ club_id: clubB, role: 'OFFICER', status: 'ACTIVE' }`.
+- **Impact:** Account privilege invariant violation: the user holds an active `OFFICER` membership in `clubB` while `RolesGuard` denies organizer actions (`403`) because `users.role` is `STUDENT`, and future `DELETE` or student-role assumptions behave inconsistently until manually corrected.
+- **Recommended Fix:** Acquire a `SELECT id FROM users WHERE id = $1::uuid FOR UPDATE` lock (matching `ADMIN_MUTATION_LOCK` used in last-admin mutations) at the start of both `grantOrganizerMembership` and `revokeOrganizerMembership` transactions so concurrent grants/revocations for the same user serialize strictly.
 
-## SEC-002 — Vulnerable `cross-spawn` version is forced by the root override
+---
 
-- **Severity:** High (upstream advisory); **Confidence:** 10/10
-- **Status:** Resolved in the working tree; clean audit verified.
-- **Affected files and lines:** `package.json:45`;
-  `pnpm-lock.yaml` cross-spawn override and package snapshots.
-- **Evidence:** The earlier audit found GHSA-w3gc-668g-rf8f. The vulnerable range is
-  `>=7.0.0 <7.1.1`; the patched version is `>=7.1.1`. The locked path is
-  `.>eslint>cross-spawn`; the root override now selects `7.1.1`.
-- **Verification:** `corepack pnpm audit --audit-level=low` completed with
-  `No known vulnerabilities found`. The dependency is development tooling,
-  not an application runtime dependency.
+### F-03: Student club members can read admin `verificationReason` via `GET /api/v1/clubs/:clubId/verification`
 
-## SEC-003 — API scan contract omits runtime operations
+- **Severity:** Medium
+- **Mapping:** OWASP ASVS V1.1.4, V1.2.1, V4.1.1, V4.2.1 | OWASP API Security Top 10: API1:2023, API5:2023
+- **Confidence:** Confirmed (code inspection + live HTTP reproduction)
+- **Affected Code:** [club-verification.controller.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/clubs/club-verification.controller.ts#L19-L44)
+- **Evidence & Reproduction:**
+  `ClubVerificationController.getClubVerification` has `@Roles` omitted (`permission-matrix.ts:23` sets `'AUTHENTICATED'`) and queries:
+  ```ts
+  memberships: {
+    some: { userId, status: ClubMembershipStatus.ACTIVE },
+  }
+  ```
+  returning `{ id, verificationStatus, verificationReason, updatedAt }` (`club-verification.controller.ts:27-43`) without checking `request.user.role` (`ORGANIZER`/`ADMIN`) or `membership.role` (`OFFICER`/`PRESIDENT`). Meanwhile, `apps/api/prisma/seed.ts` seeds a `STUDENT` with an `ACTIVE` `MEMBER` club membership, and [data-inventory.md](../data-inventory.md#L16) documents `verification_reason` as admin-entered and "admin-visible".
+  - **Live probe reproduction (Probe 3):** Assigned student `stu1` (`role: 'STUDENT'`) an `ACTIVE` `MEMBER` row in `clubA` (`verification_reason = 'CONFIDENTIAL_ADMIN_NOTE_FOR_AUDIT'`). Calling `GET /api/v1/clubs/:clubId/verification` as `stu1` returned HTTP `200` with `{"verificationStatus":"UNVERIFIED","verificationReason":"CONFIDENTIAL_ADMIN_NOTE_FOR_AUDIT",...}`. Non-member student `stu0` received `404`.
+- **Impact:** Any regular student member of a club can read internal administrator club verification/suspension reasons that were intended only for club leadership/administrators.
+- **Recommended Fix:** Restrict `GET /api/v1/clubs/:clubId/verification` with `@Roles(UserRole.ORGANIZER, UserRole.ADMIN)` and require `membership.role` in `['OFFICER', 'PRESIDENT']` for non-admin callers (or strip `verificationReason` unless the caller is `ADMIN` or an active club officer). Update `permission-matrix.ts` and `data-inventory.md` accordingly.
 
-- **Severity:** Medium (assurance/coverage gap); **Confidence:** 10/10
-- **Status:** Resolved in the working tree; the new parity test passes.
-- **Affected files and lines:** `apps/api/openapi.yaml` (68 paths, 83
-  operations); `apps/api/src/security/permission-matrix.spec.ts:102-135`.
-- **Evidence:** The OpenAPI contract now documents all 83 runtime operations.
-  The misplaced event-delete operation is under `/events/{id}`, and the
-  contract includes the missing OAuth, health, metrics, cancellation, submit,
-  image upload, confirmation, and image-read paths. A normalized runtime-to-
-  OpenAPI method/path parity test fails if this drifts again.
-- **Verification:** `Nest route permission matrix` passed with the API
-  security-focused tests (2 files, 6 tests). The full local integration
-  runner's OpenAPI-driven ZAP result is recorded below after completion.
-- **Impact:** Security scanning and contract review can miss access-control,
-  upload, session-revocation, and health/metrics behavior. Route-level
-  integration and authorization tests partially mitigate but do not replace
-  API scan coverage.
-- **Residual limitation:** Route parity verifies method/path coverage, not
-  complete request/response semantics for each operation. ZAP coverage still
-  does not replace authorization and integration tests.
+---
 
-## SEC-004 — COOP exception weakens opener isolation on application pages
+### F-04: Attendee CSV export exposes `CANCELLED` RSVPs to organizers and omits `actorIp` in audit records
 
-- **Severity:** Low (documented exception); **Confidence:** 9/10
-- **Status:** Resolved in the working tree; Playwright verifies the OAuth flow.
-- **Affected files and lines:** `apps/api/src/http-security.ts:19`;
-  `apps/web/next.config.ts:31-32`; `apps/web/src/middleware.ts`;
-  `apps/web/src/components/google-login.tsx`;
-  `apps/web/src/app/auth/popup/page.tsx`.
-- **Evidence:** API and web responses now use
-  `Cross-Origin-Opener-Policy: same-origin`. OAuth completion no longer uses
-  `window.opener` or `postMessage`: a same-origin `BroadcastChannel` provides
-  only a completion signal, and a CSRF-protected refresh request validates the
-  HttpOnly session cookie before the client accepts a session. The signal
-  alone cannot authenticate a user.
-- **Verification:** API header tests passed; the full Playwright run passed
-  38/38, including tests for forged completion signals, provider cancellation,
-  successful completion without `window.opener`, and strict security headers.
+- **Severity:** Medium
+- **Mapping:** OWASP ASVS V4.1.3, V4.2.1, V7.2.2, V8.3.1 | OWASP API Security Top 10: API3:2023
+- **Confidence:** Confirmed (code inspection + live HTTP reproduction)
+- **Affected Code:** [analytics.service.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/analytics/analytics.service.ts#L370-L426) vs [rsvps.repository.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/rsvps/rsvps.repository.ts#L148-L156)
+- **Evidence & Reproduction:**
+  `RsvpsRepository.listEventAttendees` explicitly hides `CANCELLED` RSVPs from organizers (`status: { not: RsvpStatus.CANCELLED }` unless `actor.role === 'ADMIN' && query.status === RsvpStatus.CANCELLED`), enforced by `rsvps.integration.ts:2969`. In contrast, `AnalyticsService.exportAttendees` (`analytics.service.ts:372-378`) counts and fetches `where: { eventId }` with no `status` filter, returning `CANCELLED` RSVPs (and consented cancelled users' display names) to organizers. Additionally, `auditLog.create` at `analytics.service.ts:397-405` (as well as `checkins.repository.ts:257-265` and `analytics.service.ts:484-513`) omits `actorIp`.
+  - **Live probe reproduction (Probe 4):** After `stu1` RSVPed and cancelled (`DELETE /api/v1/events/:id/rsvp`), `GET /api/v1/events/:id/attendees` as `orgA` returned `total: 1` (`["GOING"]`), while `GET /api/v1/events/:id/attendees/export` returned 2 rows including `"'=HYPERLINK(\"\"http://evil\"\",\"\"click\"\") CsvTest","CANCELLED",""`.
+- **Impact:** Inconsistent authorization/privacy filtering leaks individual cancellation history to organizers even though the UI/API attendees endpoint masks cancelled attendees; missing `actorIp` weakens incident forensics in `docs/runbooks/data-export-abuse.md`.
+- **Recommended Fix:** Filter `exportAttendees` with `status: { not: RsvpStatus.CANCELLED }` for non-admin callers (matching `listEventAttendees`), and pass `actorIp` into `auditLog.create` for export, lookup, and club-follow audit events.
 
-## SEC-005 — Engine.IO denial-of-service dependency advisory
+---
 
-- **Severity:** High (upstream advisory); **Confidence:** 10/10
-- **Status:** Resolved in the working tree; clean audit verified.
-- **Affected files and lines:** `package.json:46`; `pnpm-lock.yaml` Engine.IO
-  package and Socket.IO dependency snapshots.
-- **Evidence:** A follow-up audit after SEC-002 remediation found
-  GHSA-c8pq-854x-25q2 in `engine.io@6.6.12`, used by the API Socket.IO
-  transport. Upstream fixes this unbounded chunk-buffering denial-of-service
-  issue in `6.6.13`.
-- **Fix and verification:** The root override now pins `engine.io` to
-  `6.6.13`; `corepack pnpm audit --audit-level=low` reports no known
-  vulnerabilities.
+### F-05: Suspended-club ongoing events remain active; private-club (`isPublic: false`) approved events blocked from tickets/check-in
 
-## SEC-006 — Minimatch matcher-cache advisory
+- **Severity:** Medium
+- **Mapping:** OWASP ASVS V11.1.1, V4.1.1 | OWASP API Security Top 10: API6:2023 (Unrestricted Access to Sensitive Business Flows)
+- **Confidence:** Confirmed (code inspection)
+- **Affected Code:**
+  - [admin.service.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/admin/admin.service.ts#L1521-L1527)
+  - [rsvps.repository.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/rsvps/rsvps.repository.ts#L445-L451) and [rsvps.repository.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/rsvps/rsvps.repository.ts#L496-L508)
+  - [checkins.repository.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/rsvps/checkins.repository.ts#L442-L495)
+  - [event-dashboard.repository.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/realtime/event-dashboard.repository.ts#L15-L42)
+- **Evidence:**
+  1. `AdminService.cancelClubEvents` (`admin.service.ts:1526`) filters `startAt: { gt: now }`. Any approved event already in progress (`startAt <= now < endAt`) when a club is suspended retains `status: APPROVED` and `deletedAt: null`.
+  2. Neither `RsvpsRepository.issueTicket` (`rsvps.repository.ts:445-451`) nor `EventDashboardRepository.canJoin` (`event-dashboard.repository.ts:20-41`) excludes `club.verificationStatus === 'SUSPENDED'` (`CheckinsRepository.authorizeEvent` also checks `club.deletedAt: null` at line 485 without `verificationStatus !== 'SUSPENDED'`). Thus suspended-club organizers can continue checking in attendees and streaming the live dashboard during an ongoing event.
+  3. Conversely, `issueTicket` (`rsvps.repository.ts:446`), `promoteNextWaitlisted` (`rsvps.repository.ts:500`), `isValidTicket` (`checkins.repository.ts:456`), and `authorizeEvent` (`checkins.repository.ts:478`) all require `event.isPublic === true`, preventing ticket issuance, waitlist promotion, and check-in for legitimate private-club (`isPublic: false`) approved events.
+- **Impact:** Suspended clubs retain operational ticketing/check-in/dashboard capabilities for in-progress events; private-club approved events cannot use QR ticketing or check-in.
+- **Recommended Fix:** Enforce `club: { deletedAt: null, verificationStatus: { not: ClubVerificationStatus.SUSPENDED } }` in `issueTicket`, `authorizeEvent`, `isValidTicket`, and `EventDashboardRepository.canJoin` (and consider cancelling or flagging `endAt > now` events on club suspension unless explicitly retained); align `isPublic` checks with event visibility (`EventsService.assertCanView`) rather than rejecting `isPublic: false`.
 
-- **Severity:** Low (upstream advisory); **Confidence:** 9/10
-- **Status:** Resolved in the working tree; clean audit verified.
-- **Affected files and lines:** `package.json:42-43`; `pnpm-lock.yaml`
-  minimatch package and CLI dependency snapshots.
-- **Evidence:** A follow-up audit found GHSA-3924-r96c-gp9w in
-  `minimatch@11.0.9`, used by the API Nest CLI dependency tree. Upstream fixes
-  the matcher-cache poisoning behavior in `11.0.10`.
-- **Fix and verification:** Both minimatch overrides now resolve to
-  `11.0.10`; `corepack pnpm audit --audit-level=low` reports no known
-  vulnerabilities.
+---
 
-## Documentation and coverage discrepancies
+### F-06: No automated deletion-tombstone replay exists for database backup restores
 
-These are evidence-backed documentation or assurance gaps, not additional
-confirmed exploitable vulnerabilities:
+- **Severity:** Low (Operational / Privacy Compliance)
+- **Mapping:** OWASP ASVS V1.8.1, V8.3.4, V14.1 | OWASP API Security Top 10: API9:2023
+- **Confidence:** Confirmed (code & script inspection)
+- **Affected Code / Docs:** [database-restore.md](../runbooks/database-restore.md#L12-L13), [data-inventory.md](../data-inventory.md#L95-L97), `scripts/backup-postgres.sh`, `apps/api/prisma/schema.prisma`
+- **Evidence:**
+  Both `docs/runbooks/database-restore.md:12-13` and `docs/data-inventory.md:95-97` require replaying account-deletion/anonymization tombstones after restoring a database backup before exposing the database to users. Inspection of `prisma/schema.prisma`, `scripts/backup-postgres.sh`, and `scripts/test-postgres-backup-restore.sh` shows no deletion-tombstone table/log outside the restored database itself and no reconciliation script (`backup-postgres.sh` executes a raw `pg_dump` restore). (Note: `audit_logs` contains `USER_DELETED`/`ADMIN_ACCOUNT_DELETION_APPROVED` rows inside the snapshot, which do not record deletions occurring _after_ the backup timestamp.)
+- **Impact:** Restoring from an older encrypted backup after an emergency will silently resurrect deleted/anonymized user profiles and personal associations unless operators keep an external out-of-band tombstone log and replay script.
+- **Recommended Fix:** Maintain an append-only out-of-band deletion tombstone feed (e.g., encrypted object-storage log of deleted `userId`s + timestamps) and add a tested idempotent reconciliation script integrated into `scripts/backup-postgres.sh` / `docs/runbooks/database-restore.md` before pilot launch.
 
-| Item                                    | Evidence                                                                                       | Audit note                                                                                                                                    |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dependency audit baseline               | `package.json:42-46`; `docs/security-baseline.md:3-18`                                         | `pnpm audit --audit-level=low` is clean after updating cross-spawn, Engine.IO, and minimatch overrides; rerun OSV after the lockfile changes. |
-| OpenAPI route coverage                  | `apps/api/openapi.yaml`; `apps/api/src/security/permission-matrix.spec.ts:102-135`             | 68 paths/83 operations match the 83 runtime method/path pairs; the new parity test guards this contract.                                      |
-| Phase 1 STRIDE model absent             | Search for `STRIDE`, `Phase 1`, `phase-1`, and `threat model` returned no matching model       | Threat-to-control traceability cannot be verified without the referenced model.                                                               |
-| Runbooks do not prove deployed controls | `docs/runbooks/database-restore.md:3-16`; `account-takeover.md:8-14`; `leaked-secret.md:12-14` | Procedures align with inspected code at a procedural level, but no production operations or provider configuration were exercised.            |
+---
 
-## Threat traceability
+### F-07: Refresh and logout endpoints share the permissive `1200/min` anonymous IP bucket
 
-No Phase 1 STRIDE model was located. The repository search covered the terms
-`STRIDE`, `Phase 1`, `phase-1`, and `threat model`; no matching threat-model
-artifact was found. Consequently, it is not possible to list each threat from
-that model or claim a one-to-one mitigation/test mapping without inventing
-threats. The implementation and tests reviewed for authentication, access
-control, sessions, uploads, RSVP concurrency, tickets, privacy, and logging
-are catalogued in [`asvs-l2-checklist.md`](./asvs-l2-checklist.md); that
-catalogue is not a substitute for missing STRIDE traceability.
+- **Severity:** Low
+- **Mapping:** OWASP ASVS V2.2.1, V13.2.1 | OWASP API Security Top 10: API4:2023 (Unrestricted Resource Consumption)
+- **Confidence:** Confirmed (code inspection)
+- **Affected Code:** [auth.controller.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/auth/auth.controller.ts#L104-L139), [jwt-auth.guard.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/auth/jwt-auth.guard.ts#L31-L39), [environment.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/config/environment.ts#L118)
+- **Evidence:**
+  `POST /api/v1/auth/refresh` and `POST /api/v1/auth/logout` are marked `@Public()`, bypass `JwtAuthGuard`, and rely solely on `GlobalApiRateLimitGuard` (`ANONYMOUS_RATE_LIMIT_PER_MINUTE`, default `1200/min`, schema minimum `301`). Every request passing the `Origin` and `X-Uneventful-CSRF: 1` header checks executes `AuthService.refresh`/`logout` and queries PostgreSQL (`findRefreshByHash`) at up to 1,200 queries/min per IP before rejection.
+- **Impact:** A caller setting `Origin: <WEB_ORIGIN>` and `X-Uneventful-CSRF: 1` from a single IP (or botnet) can drive unauthenticated PostgreSQL lookups against `refresh_tokens` at 20 req/s per IP without hitting an auth-specific rate limit. (Refresh tokens themselves have 256-bit entropy and cannot be brute-forced.)
+- **Recommended Fix:** Apply a tighter per-IP Redis limit (e.g., 60–120/min per IP, accounting for campus NAT) on `POST /auth/refresh` and `POST /auth/logout` and reject syntactically invalid cookies before hitting the database (note `auth.service.ts:110` already validates `/^[A-Za-z0-9_-]{43}$/` prior to DB lookup, so only 43-char tokens hit Postgres).
 
-## Manual probing performed
+---
 
-The local integration runner executed against disposable PostgreSQL and Redis
-services. These HTTP/socket and browser tests provide the live probe evidence:
+### F-08: `POST/DELETE /api/v1/clubs/:id/follow` permits following `SUSPENDED` or `UNVERIFIED` clubs
 
-| Requirement                         | Test name                                                                                                                                                                 | Test file                                                                                    | Actual result                                                                               |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Mask hidden resource IDs (IDOR)     | `returns the same 404 for hidden and unknown IDs across state-changing event routes`; `prevents one student from reading, cancelling, or changing another student RSVP`   | `apps/api/test/events.integration.ts`; `apps/api/test/rsvps.integration.ts`                  | Passed in the 138/138 API integration run.                                                  |
-| RSVP race/capacity                  | `admits exactly 50 of 200 simultaneous RSVPs at capacity 50`                                                                                                              | `apps/api/test/rsvps.integration.ts`                                                         | Passed; exactly the configured capacity was admitted.                                       |
-| Token replay                        | `rotates a refresh token and revokes its entire family on replay`                                                                                                         | `apps/api/test/auth.integration.ts`                                                          | Passed in the integration run.                                                              |
-| Cookie Origin/CSRF                  | `requires exact Origin and CSRF headers for both cookie-backed auth routes`                                                                                               | `apps/api/test/auth.integration.ts`                                                          | Passed; hostile/incomplete headers were denied and valid flow succeeded.                    |
-| Forwarded-IP spoof and per-IP limit | `does not trust client-supplied forwarding headers when identifying an anonymous IP`; `returns 429 with Retry-After when the anonymous IP limit is exceeded over HTTP`    | `apps/api/test/auth-rate-limit.integration.ts`                                               | Passed; spoofed XFF did not alter the loopback IP and subsequent requests received 429.     |
-| WebSocket authorization             | `rejects a spoofed handshake origin and caps each user at three live sockets`; `disconnects sockets after admin role revocation, suspension, and club membership changes` | `apps/api/test/rsvps.integration.ts`                                                         | Passed in the integration run.                                                              |
-| Browser security headers            | `sets security headers and a per-response nonce on main pages`                                                                                                            | `apps/web/e2e/security-headers.spec.ts`                                                      | Passed as part of Playwright 38/38; popup exception is separately documented.               |
-| Private metrics endpoint            | Unauthenticated `GET /api/v1/metrics`                                                                                                                                     | `apps/api/src/observability/metrics.controller.spec.ts`; `scripts/test-integration-local.sh` | Passed: controller returns masked 404; local E2E smoke and ZAP API scan confirmed HTTP 404. |
+- **Severity:** Low
+- **Mapping:** OWASP ASVS V11.1.2 | OWASP API Security Top 10: API6:2023
+- **Confidence:** Confirmed (code inspection vs documentation)
+- **Affected Code:** [analytics.service.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/analytics/analytics.service.ts#L471-L517)
+- **Evidence:**
+  `AnalyticsService.followClub` (`analytics.service.ts:474-477`) and `unfollowClub` (`analytics.service.ts:500-503`) query `where: { id: clubId, deletedAt: null }` without filtering `verificationStatus` (unlike public discovery/event creation, which exclude `SUSPENDED` clubs). This also contradicts `docs/api-route-audit.md:187`, which claims follow/unfollow checks the active club.
+- **Impact:** Students can follow suspended or unverified clubs via direct API calls, feeding follower counts for moderated clubs.
+- **Recommended Fix:** Restrict `followClub` to `verificationStatus: { not: ClubVerificationStatus.SUSPENDED }` (and optionally `VERIFIED` only, matching product policy) while still allowing `unfollowClub` on non-deleted clubs so students can remove stale follows.
 
-These are executed integration/browser tests, not separately authored
-black-box probe scripts. No production service or live Google OAuth provider
-was contacted.
+---
 
-## Scanner and runtime results
+### F-09: Masked-404 admin responses expose matched route template in JSON `path` and distinct `message`
 
-| Check                                      | Result                                                                                                                                                                                                                                                                                      |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Semgrep 1.185.0, OWASP Top 10 + TypeScript | 316 tracked files, 112 rules, 0 findings; passed.                                                                                                                                                                                                                                           |
-| API integration suite                      | 8 files, 138/138 passed.                                                                                                                                                                                                                                                                    |
-| Playwright                                 | 38/38 passed.                                                                                                                                                                                                                                                                               |
-| ZAP API scan                               | `FAIL-NEW=0`, `WARN-NEW=0`, `PASS=119`; four Informational alerts. The source contract has 68 paths/83 operations. Only `/auth/google` and `/auth/google/callback` are excluded from the generated scan copy because they redirect to Google; route parity and OAuth tests remain in scope. |
-| ZAP baseline                               | 31 URLs; `FAIL-NEW=0`, `PASS=66`; two non-blocking warning classes (`10049` x10 and `10109` x2), four Informational alerts, and no COOP alert.                                                                                                                                              |
-| OSV Scanner v2.2.2                         | Not freshly verified: the previous 956-package scan predates the latest dependency overrides; rerun before release.                                                                                                                                                                         |
-| Trivy pinned image scan                    | Not freshly verified after dependency changes: rerun API, migration, web, PostgreSQL, and Redis image scans before release.                                                                                                                                                                 |
-| Gitleaks v8.30.1                           | Inconclusive, not rerun in this follow-up: prior run scanned 202 commits and reported one likely false-positive historical alert in refresh-token retention prose; Git reports 353 reachable commits, so complete all-ref coverage remains unestablished.                                   |
-| pnpm audit                                 | `corepack pnpm audit --audit-level=low`: passed with `No known vulnerabilities found` after the cross-spawn, Engine.IO, and minimatch overrides.                                                                                                                                            |
-| API route contract parity                  | Passed: all 83 runtime method/path pairs match the 68-path OpenAPI source contract, including OAuth routes retained in source.                                                                                                                                                              |
-| 200-RSVP k6 scenario                       | 200/200 succeeded, 0 invalid responses; RSVP p50 4.41s/p95 4.46s. Transaction acquisition p50 1.737s/p95 3.489s; event-row lock query p50 170ms/p95 257ms; user-row lock query p50 1.5ms/p95 3.8ms; remaining work/commit p50 19ms/p95 35.4ms.                                              |
+- **Severity:** Informational / Low
+- **Mapping:** OWASP ASVS V7.4.1, V4.1.1
+- **Confidence:** Confirmed (code inspection + live HTTP reproduction)
+- **Affected Code:** [http-exception.filter.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/http-exception.filter.ts#L95-L134)
+- **Evidence & Reproduction:**
+  In `HttpExceptionFilter`, when an unauthorized caller hits a declared admin route (`request.adminOnly === true`), `safeRoute` resolves to the matched template (e.g. `"/api/v1/admin/users"`) and `message` is `"Resource not found."`, whereas an unmatched route resolves to `path: "/unmatched"` and `message: "Cannot GET /api/v1/..."`.
+  - **Live probe reproduction (Probe 11):** As student `stu0`, `GET /api/v1/admin/users` returned `{"statusCode":404,"code":"NOT_FOUND","message":"Resource not found.","path":"/api/v1/admin/users"}` while `GET /api/v1/nonexistent-<uuid>` returned `{"statusCode":404,"code":"NOT_FOUND","message":"Cannot GET /api/v1/nonexistent-...","path":"/unmatched"}`.
+- **Impact:** Minimal practical impact because all API routes are already documented in `apps/api/openapi.yaml`; however, if route-existence stealth for `/admin/*` is desired, non-admin callers can trivially distinguish real admin endpoints from nonexistent paths.
+- **Recommended Fix:** If strict masked-404 parity is desired against unauthenticated/non-admin callers, normalize `maskedAdminNotFound` JSON responses (`path: '/unmatched'` or raw request path parity) identically to Nest's unmatched 404 handler.
 
-The final ZAP API run also confirmed unauthenticated `/api/v1/metrics` returns
-the masked 404. A prior local scan found a 500 because the TSX E2E server
-lacked `MetricsController` decorator metadata; the test harness metadata and
-local smoke assertion now cover this path. The current API scan has no
-warnings or failures. Baseline notices concern response cacheability and
-missing robots/sitemap routes, not the former COOP policy.
+---
+
+## 2. Verification of Documentation Against Code (`docs/security-baseline.md`, `docs/data-inventory.md`, `docs/runbooks/*`)
+
+| Document & Location                                                                                               | Claim Summary                                                                                                                                                   | Status                                          | Code / Runtime Evidence                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [security-baseline.md](../security-baseline.md#L5-L16)                                                            | Dependency overrides (`glob`, `minimatch`, `cross-spawn`, `engine.io`); `pnpm audit` clean; rerun OSV before release.                                           | **Verified (and OSV updated)**                  | `package.json` contains overrides; `pnpm audit --audit-level=low` = 0, `npm audit` = 0, OSV Scanner (v2.2.2) = 0 across 956 packages on 2026-12-07.                                                                                                                                                                                                                                                                            |
+| [security-baseline.md](../security-baseline.md#L19-L23)                                                           | Web middleware emits `Strict-Transport-Security: max-age=31536000` only in production, omitting `includeSubDomains`/`preload`.                                  | **Verified**                                    | [middleware.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/web/src/middleware.ts#L59-L61); verified live in Probe 1 (`webHstsValue: "max-age=31536000"`).                                                                                                                                                                                                                                                              |
+| [security-baseline.md](../security-baseline.md#L27-L49)                                                           | Signed Ed25519 QR tickets (end + 2h grace), SHA-256 hash stored, atomic consumption, IndexedDB stores only hashes/public keys cleared on logout/end.            | **Verified**                                    | `ticket-signing.service.ts`, `checkins.repository.ts`, `apps/web/src/lib/checkin-storage.ts`, Playwright `api-database.spec.ts:275` & `accessibility.spec.ts:210`.                                                                                                                                                                                                                                                             |
+| [security-baseline.md](../security-baseline.md#L53-L68)                                                           | Venue booking serialized by venue-row lock + PostgreSQL exclusion constraint; `CAMPUS_TIME_ZONE` DST handling; max 52 occurrences.                              | **Verified**                                    | `venue-bookings.repository.ts`, `migration.sql:535`, `venue-time.spec.ts`, live Probe 6 (`1x 200`, `4x 409`).                                                                                                                                                                                                                                                                                                                  |
+| [security-baseline.md](../security-baseline.md#L72-L103)                                                          | Strict COOP `same-origin`, `BroadcastChannel` OAuth popup, 68 paths / 83 ops OpenAPI parity, ZAP results (`PASS: 119` API, `PASS: 66` baseline, 2 warnings).    | **Verified**                                    | `http-security.ts:19`, `middleware.ts`, `apps/web/src/app/auth/popup/page.tsx`, `oauth-popup.spec.ts`; re-run ZAP API (`PASS: 119`) and baseline (`PASS: 66`, `WARN-NEW: 2`) matched identically.                                                                                                                                                                                                                              |
+| [security-baseline.md](../security-baseline.md#L107-L129)                                                         | WebSocket `/realtime` websocket-only, Redis adapter, `auth` payload token, exact `WEB_ORIGIN`, 3 sockets/user, 4 KiB, 20 msg/10s, 3s revalidation.              | **Verified**                                    | `realtime-io.adapter.ts:5-26`, `event-dashboard.gateway.ts:61-316`, verified in `rsvps.integration.ts` & Probe 9. (**Gap:** does not block suspended clubs on ongoing events — **F-05**.)                                                                                                                                                                                                                                      |
+| [security-baseline.md](../security-baseline.md#L151-L155)                                                         | _"A DNS change between validation and the Web Push client's connection remains a residual SSRF race because the provider library performs its own resolution."_ | **Outdated / Contradicted (Mitigated in Code)** | [push-endpoint.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/notifications/push-endpoint.ts#L118-L153) (`createPinnedPushAgent`) and [web-push-provider.ts](file:///c:/Users/QUASARIER/Desktop/eventpulse/apps/api/src/notifications/web-push-provider.ts#L58) now inject a custom HTTPS `Agent` with a pinned DNS `lookup` callback tested in `push-endpoint.spec.ts:54` and `web-push-provider.spec.ts:18`. |
+| [security-baseline.md](../security-baseline.md#L185-L191)                                                         | Attendee CSV export selects display name, status, check-in time; 2,000 row cap; formula prefixing (`=,+,-,@,\t,\r`); BOM; `nosniff`.                            | **Verified (with F-04 omission)**               | `analytics.service.ts:370-426`, `csv.ts:1-20`, `analytics.controller.ts:103-109`. Doc omits that organizers also receive `CANCELLED` RSVP rows (**F-04**).                                                                                                                                                                                                                                                                     |
+| [security-baseline.md](../security-baseline.md#L274-L282)                                                         | Suspending a club blocks future events and cancels future approved events; hidden from non-admin reads/search/RSVP/exports.                                     | **Partially Unsupported (F-05)**                | `admin.service.ts:1526` cancels `startAt: { gt: now }` only; ongoing events (`startAt <= now`) remain usable for `issueTicket`, check-in, and dashboard sockets (**F-05**).                                                                                                                                                                                                                                                    |
+| [security-baseline.md](../security-baseline.md#L408-L411)                                                         | Trivy counts from 2026-12-03: `50` High (API/web/migrator), `71` High + `1` Crit (Postgres), `24` High + `1` Crit (Redis).                                      | **Stale (Counts Improved)**                     | Re-run Trivy `0.69.3` on rebuilt `:local` images (2026-12-07): `46` High (API/web/migrator), `65` High + `1` Crit (Postgres), `16` High + `1` Crit (Redis); `0` fixable HIGH/CRITICAL across all 5 images.                                                                                                                                                                                                                     |
+| [data-inventory.md](../data-inventory.md#L16)                                                                     | Club `verification_reason`: _"Public club fields are visible as configured; verification details are admin-visible."_                                           | **Contradicted (F-03)**                         | `GET /api/v1/clubs/:clubId/verification` (`club-verification.controller.ts:19-44`) exposes `verificationStatus` and `verificationReason` to any active `ClubMembership` user, including `STUDENT` `MEMBER`s (verified live in Probe 3).                                                                                                                                                                                        |
+| [data-inventory.md](../data-inventory.md#L32-L33)                                                                 | `admin_role_grant_requests` and `admin_account_deletion_requests` have no automated expiry purge configured.                                                    | **Verified**                                    | Confirmed in `privacy-retention.worker.ts` (retention batches cover refresh tokens, notifications, expired push subscriptions, old event tickets/check-ins, and resolved reports only).                                                                                                                                                                                                                                        |
+| [data-inventory.md](../data-inventory.md#L95-L97) & [database-restore.md](../runbooks/database-restore.md#L3-L13) | Require WAL archive + deletion-tombstone replay on backup restore; point operators to `scripts/test-postgres-backup-restore.sh` to validate restored DBs.       | **Unsupported / Misaligned (F-06)**             | No deletion-tombstone feed or replay script exists in the repository (**F-06**); `scripts/backup-postgres.sh` creates full `pg_dump` snapshots (not WAL archives); `scripts/test-postgres-backup-restore.sh` only spins up and tears down a self-contained test container and cannot target an external incident restore DB.                                                                                                   |
+| [account-takeover.md](../runbooks/account-takeover.md#L5-L7)                                                      | Tells responders to _"Revoke that user's refresh-token families and increment their token version using the established account-security workflow."_            | **Partially Unsupported**                       | Admins can revoke tokens/bump `tokenVersion` by suspending the user (`POST /admin/users/:id/suspend`), changing role/membership, or running global `force-logout-all.sh`; there is **no** standalone admin endpoint to force-logout a single user without suspending them.                                                                                                                                                     |
+| [data-export-abuse.md](../runbooks/data-export-abuse.md#L3,L10-L11)                                               | References _"Disable the affected export route"_ and _"the restricted export artifact, if retained"_.                                                           | **Operational Dependency / Misaligned**         | No runtime feature flag exists in code to disable exports without edge/deploy changes; exports stream directly and are never retained server-side (`analytics.controller.ts:103-109`, `data-inventory.md:56`). Also export audit logs lack `actorIp` (**F-04**).                                                                                                                                                               |
+| [notification-spam.md](../runbooks/notification-spam.md#L3)                                                       | _"Pause the affected delivery queue or provider integration while preserving queue state..."_                                                                   | **Operational Dependency**                      | No admin endpoint or runtime toggle pauses BullMQ `notification-delivery` workers; responders must scale down workers or block egress/BullMQ externally.                                                                                                                                                                                                                                                                       |
+
+---
+
+## 3. Threat Model Traceability Verification (`docs/threat-model.md`)
+
+All 23 rows from [threat-model.md](../threat-model.md#L88-L110) were checked against current source files and tests:
+
+| Row (#)       | Threat Summary                                                                 | Implementing File(s) Verified                                                             | Test File & Line Evidence (Actual vs Doc)                                                                                                                                           | Notes / Gaps                                                                                                                                                                                                                                                                                         |
+| ------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1 (L88)**   | Forged/replayed/cross-account OAuth callback                                   | `google-oidc.service.ts:104-160`, `auth.controller.ts:65-102`                             | `google-oidc.service.spec.ts:31-198`                                                                                                                                                | Line `#L31` accurate; auth timing tested in `auth.integration.ts:275`.                                                                                                                                                                                                                               |
+| **2 (L89)**   | Stolen/replayed refresh token or revoked session                               | `auth.service.ts:109-163`, `auth.controller.ts:104-139`                                   | `auth.integration.ts:156-260`, `auth.service.spec.ts:180-290`                                                                                                                       | Accurate; verified live in Probe 2. Missing dedicated refresh limiter (**F-07**).                                                                                                                                                                                                                    |
+| **3 (L90)**   | Extra DTO fields / route permission gap                                        | `main.ts:40-46`, `permission-matrix.ts:3-95`                                              | `permission-matrix.spec.ts:165`; **Shifted ref:** doc cites `rsvps.integration.ts#L3116` -> actual line `#L3144`                                                                    | `permission-matrix.ts:23` marks `/clubs/:clubId/verification` as `AUTHENTICATED`, letting student members read `verificationReason` (**F-03**).                                                                                                                                                      |
+| **4 (L91)**   | BOLA/IDOR & hidden vs nonexistent enumeration                                  | `events.service.ts`, `rsvps.repository.ts`, `admin-access.guard.ts:15-49`                 | `events.integration.ts:720`, `permission-matrix.spec.ts:165`; **Shifted ref:** doc cites `rsvps.integration.ts#L2562` -> actual line `#L2590`                                       | **NO TEST** covers `GET /clubs/:clubId/verification` with a `STUDENT` `MEMBER` (**F-03**) or `checkins/lookup` after consent opt-out (**F-01**).                                                                                                                                                     |
+| **5 (L92)**   | Self-granted admin role / repudiation                                          | `admin.service.ts`, `migration.sql:541`                                                   | `admin.integration.ts:403`, `admin.integration.ts:1257`                                                                                                                             | Lines accurate. **NO TEST** covers concurrent `grantOrganizerMembership` + `revokeOrganizerMembership` (**F-02**).                                                                                                                                                                                   |
+| **6 (L93)**   | Unauthorized admin-initiated account deletion                                  | `privacy.service.ts`, `privacy.controller.ts:160`                                         | `privacy.integration.ts:947`                                                                                                                                                        | Accurate.                                                                                                                                                                                                                                                                                            |
+| **7 (L94)**   | Audit log repudiation / mutation                                               | `admin.service.ts`, `migration.sql:541`, `grant-app-privileges.sql:4`                     | `admin.integration.ts:1257`, `privacy.integration.ts:710`                                                                                                                           | Accurate, though `exportAttendees`, `lookup`, and `followClub` audit rows omit `actorIp` (**F-04**).                                                                                                                                                                                                 |
+| **8 (L95)**   | `X-Forwarded-For` IP spoofing to bypass rate limits                            | `main.ts:34`, `global-api-rate-limit.guard.ts`, `environment.ts:484-486`                  | `auth-rate-limit.integration.ts:158`, `:170`                                                                                                                                        | Accurate; verified live in Probe 8.                                                                                                                                                                                                                                                                  |
+| **9 (L96)**   | Event workflow bypass / self-approval                                          | `events.service.ts`, `events.service.spec.ts:409,478`                                     | `events.integration.ts:796`, `events.service.spec.ts:409`                                                                                                                           | Accurate.                                                                                                                                                                                                                                                                                            |
+| **10 (L97)**  | Concurrent RSVPs exceeding capacity / stranded waiters                         | `rsvps.repository.ts`, `schema.prisma`                                                    | **Shifted refs:** doc cites `rsvps.integration.ts#L2233` & `line 2480` -> actual lines `#L2261` & `#L2508`                                                                          | Also verified via `k6` 200-VU burst and live Probe 5.                                                                                                                                                                                                                                                |
+| **11 (L98)**  | Concurrent venue booking overlap                                               | `venue-bookings.repository.ts`, `migration.sql:535`                                       | `events.integration.ts:1181`, `:1394`                                                                                                                                               | Accurate; verified live in Probe 6.                                                                                                                                                                                                                                                                  |
+| **12 (L99)**  | Forged/replayed/wrong-event/offline tickets                                    | `ticket-signing.service.ts`, `checkins.repository.ts:442-495`                             | `rsvps.integration.ts:1456`, `:1977`, `:2038`                                                                                                                                       | Accurate; verified live in Probe 4.                                                                                                                                                                                                                                                                  |
+| **13 (L100)** | Malicious/polyglot/oversized/bomb image upload                                 | `event-image-storage.service.ts:31-84`, `events.service.ts:413-491`                       | `event-image-storage.service.spec.ts:18-237`                                                                                                                                        | Accurate; verified live in Probe 10.                                                                                                                                                                                                                                                                 |
+| **14 (L101)** | Push endpoint SSRF / DNS rebinding                                             | `push-endpoint.ts:118-175`, `web-push-provider.ts:58`, `notifications.service.ts`         | `notifications.integration.ts:594`, `push-endpoint.spec.ts:54`, `web-push-provider.spec.ts:18`                                                                                      | **Doc outdated:** `threat-model.md:101,117-119` still lists _"NO TEST proves connection-time DNS resolution cannot be rebound"_, which is now mitigated via `createPinnedPushAgent` and unit-tested (`push-endpoint.spec.ts:54`, `web-push-provider.spec.ts:18`, mocked `webPush.sendNotification`). |
+| **15 (L102)** | Unsubscribe token tampering / email HTML & header injection                    | `unsubscribe.service.ts:36-100`, `notification-template.ts:27-87`                         | `notifications.integration.ts:519`, `:941`, `notification-template.spec.ts:6,27`                                                                                                    | Accurate.                                                                                                                                                                                                                                                                                            |
+| **16 (L103)** | Analytics re-identification & CSV formula injection / non-consented names      | `analytics.service.ts:333-425`, `csv.ts:1-20`                                             | `rsvps.integration.ts:819`, `:1044`, `:1108`, `csv.spec.ts:4-15`                                                                                                                    | Formula neutralization works; **NO TEST** catches `CANCELLED` RSVP leakage in `exportAttendees` (**F-04**).                                                                                                                                                                                          |
+| **17 (L104)** | Cross-user data export / stale re-auth / incomplete deletion                   | `privacy.controller.ts:74-118`, `privacy.service.ts:230-334`                              | `privacy.integration.ts:297`, `:710`, `:997`                                                                                                                                        | Accurate.                                                                                                                                                                                                                                                                                            |
+| **18 (L105)** | Forged-origin / stale / flooded WebSocket dashboard                            | `event-dashboard.gateway.ts:61-316`, `realtime-io.adapter.ts:5-26`                        | `rsvps.integration.ts:1488`, `:1525`, `:1776`, `permission-matrix.spec.ts:257`                                                                                                      | Accurate; verified live in Probe 9. **NO TEST** covers suspended club ongoing events (**F-05**).                                                                                                                                                                                                     |
+| **19 (L106)** | Sensitive PII/token/body leaks in logs & error responses                       | `request-logging.middleware.ts`, `http-exception.filter.ts:38-135`                        | `privacy.integration.ts:540`, `error-report-scrubber.spec.ts`, `request-logging.middleware.spec.ts`                                                                                 | Accurate; minor path-template distinction in Probe 11 (**F-09**).                                                                                                                                                                                                                                    |
+| **20 (L107)** | Weak production secrets, plaintext DB/Redis, missing CA, migration role in API | `environment.ts:288-513`, `prisma.service.ts:8-38`                                        | `environment.spec.ts:281,384,393,408` (**Doc shifts:** cites `environment.spec.ts#L363,416,448`)                                                                                    | Accurate intent; exact spec line numbers shifted slightly.                                                                                                                                                                                                                                           |
+| **21 (L108)** | Root container, writable FS, exposed DB/Redis ports                            | `apps/api/Dockerfile`, `apps/web/Dockerfile`, `compose.prod-like.yml`                     | `scripts/smoke-compose-prod-like.sh`                                                                                                                                                | Verified passing; Hadolint passes 4/4 Dockerfiles.                                                                                                                                                                                                                                                   |
+| **22 (L109)** | Malicious dependency, unpinned Action, hostile PR input in CI                  | `.github/workflows/ci.yml`, `scripts/check-pinned-actions.mjs`                            | `.github/workflows/ci.yml:138` runs `check-pinned-actions.mjs`; **NO TEST** injects hostile PR metadata into workflow steps or verifies GitHub branch protection / secret policies. | **NO TEST** for PR-metadata shell injection or GitHub org/repo controls.                                                                                                                                                                                                                             |
+| **23 (L110)** | Stolen S3/backups or unsafe restore reintroducing deleted records              | `data-inventory.md:67-103`, `scripts/test-postgres-backup-restore.sh`, `infra/aws/*.json` | `test-postgres-backup-restore.sh` & `validate-s3-templates.mjs`; **NO TEST** verifies cloud bucket/IAM/KMS state or deletion-tombstone replay on restore.                           | **NO TEST** for managed provider state or restore tombstone reconciliation (**F-06**).                                                                                                                                                                                                               |
+
+### Threats / Controls Without Automated Test Coverage
+
+1. **Manual check-in lookup after consent opt-out** (**F-01** — no test revoking `ATTENDEE_NAME_VISIBILITY` and querying `GET /events/:id/checkins/lookup`).
+2. **Concurrent admin organizer grant vs revoke** (**F-02** — no test racing `grantOrganizerMembership` and `revokeOrganizerMembership` on the same user).
+3. **Club verification endpoint called by `STUDENT` `MEMBER`** (**F-03** — no test checking `GET /clubs/:clubId/verification` rejects non-officer members).
+4. **Organizer CSV export containing `CANCELLED` RSVPs** (**F-04** — `rsvps.integration.ts:2969` tests `listAttendees`, not `exportAttendees`).
+5. **Suspended-club ongoing events (`startAt <= now`) and private-club (`isPublic: false`) approved event ticketing/check-in** (**F-05**).
+6. **GitHub Actions pull-request metadata injection and repository branch-protection / secret-manager policy** (`threat-model.md:109`).
+7. **Managed cloud object storage, KMS/backup encryption, and deletion-tombstone replay on backup restore** (`threat-model.md:110`, **F-06**).
+8. **Live Web Push delivery against an isolated non-mocked HTTPS endpoint** (`web-push-provider.spec.ts:8-11` mocks `web-push`).
