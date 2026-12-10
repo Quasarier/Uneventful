@@ -40,7 +40,9 @@ function parseArguments(argv) {
 
 function readTombstones(file) {
   if (!existsSync(file)) throw new Error('Deletion tombstone file does not exist.');
-  const lines = readFileSync(file, 'utf8').split(/\r?\n/).filter((line) => line.length > 0);
+  const lines = readFileSync(file, 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => line.length > 0);
   if (lines.some((line) => !uuidPattern.test(line))) {
     throw new Error('Deletion tombstone file must contain one UUID per line.');
   }
@@ -77,7 +79,9 @@ function getTlsConfiguration() {
     throw new Error('Restore database URL must use sslmode=verify-full and the configured CA.');
   }
   const ca = readFileSync(caPath, 'utf8');
-  const certificates = [...ca.matchAll(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g)];
+  const certificates = [
+    ...ca.matchAll(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g),
+  ];
   if (!certificates.length || certificates.some(([pem]) => !new X509Certificate(pem).ca)) {
     throw new Error('Configured restore database CA must contain valid PEM CA certificates.');
   }
@@ -154,8 +158,8 @@ async function replayTombstones(client, ids, apply) {
     }
 
     await client.query(
-      `INSERT INTO rsvp_promotion_outbox (event_id)
-       SELECT r.event_id
+      `INSERT INTO rsvp_promotion_outbox (id, event_id)
+       SELECT gen_random_uuid(), r.event_id
        FROM rsvps AS r
        JOIN events AS e ON e.id = r.event_id
        WHERE r.user_id = ANY($1::uuid[])

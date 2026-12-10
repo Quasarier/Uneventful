@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+umask 077
 
 if [ "$#" -ne 3 ]; then
   echo "Usage: $0 COMPOSE_ENV_FILE RESTORE_DATABASE_NAME COMPOSE_PROJECT_NAME" >&2
@@ -71,6 +72,7 @@ NODE
 )"
 backup_file="$(mktemp)"
 tombstone_work_dir="$(mktemp -d)"
+tombstone_file="$tombstone_work_dir/deletions.txt"
 tombstone_user_id=''
 script_mount="$script_dir/replay-deletion-tombstones"
 if command -v cygpath >/dev/null 2>&1; then
@@ -82,7 +84,7 @@ fi
 cleanup() {
   status=$?
   trap - EXIT INT TERM
-  rm -f "$backup_file" "$tombstone_work_dir/input.txt" "$tombstone_work_dir/deletions.txt"
+  rm -f "$backup_file" "$tombstone_file"
   rmdir "$tombstone_work_dir" 2>/dev/null || true
   "${compose[@]}" exec -T postgres psql "$postgres_admin_url" \
     -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"$restore_database\"" >/dev/null 2>&1 || true
@@ -93,35 +95,145 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 run_tombstone_script() {
-  local database_url="$1"
-  local file_name="$2"
-  local mode="$3"
+  local mode="$1"
   MSYS_NO_PATHCONV=1 "${compose[@]}" run --rm --no-deps -T \
     -v "$script_mount:/app/replay-deletion-tombstones:ro" \
-    -v "$tombstone_work_mount:/tmp/tombstones:rw" \
-    -e "RESTORE_DATABASE_URL=$database_url" \
+    -v "$tombstone_work_mount:/tmp/tombstones:ro" \
+    -e "RESTORE_DATABASE_URL=$restore_migration_url" \
     --entrypoint node api \
-    /app/replay-deletion-tombstones --file "/tmp/tombstones/$file_name" "$mode"
+    /app/replay-deletion-tombstones --file /tmp/tombstones/deletions.txt "$mode"
 }
 
 before_counts="$("${compose[@]}" exec -T postgres psql "$source_app_url" -Atc \
   "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM events), (SELECT count(*) FROM rsvps)")"
-tombstone_user_id="$("${compose[@]}" exec -T postgres psql "$source_app_url" -Atc \
-  "SELECT id FROM users WHERE is_active = TRUE AND deleted_at IS NULL AND role = 'STUDENT' ORDER BY id LIMIT 1")"
-if ! [[ "$tombstone_user_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
-  echo "Could not select an active test account for tombstone replay." >&2
-  exit 1
-fi
 
 "${compose[@]}" exec -T -e "BACKUP_DATABASE_URL=$source_migration_url" postgres sh -ec \
   'pg_dump --no-owner --no-acl --format=plain "$BACKUP_DATABASE_URL"' |
   BACKUP_ENCRYPTION_KEY_B64="$BACKUP_ENCRYPTION_KEY_B64" node "$script_dir/backup-crypto.mjs" encrypt >"$backup_file"
 chmod 600 "$backup_file"
 
-printf '%s\n' "$tombstone_user_id" >"$tombstone_work_dir/input.txt"
-chmod 600 "$tombstone_work_dir/input.txt"
-run_tombstone_script "$source_migration_url" input.txt --apply
-run_tombstone_script "$source_migration_url" deletions.txt --capture
+echo "Deleting the seeded student through the API privacy deletion service..."
+tombstone_user_id="$(
+  "${compose[@]}" exec -T api node - <<'NODE'
+'use strict';
+const { ConfigService } = require('@nestjs/config');
+const Redis = require('ioredis');
+const { validateEnvironment } = require('./dist/src/config/environment');
+const { AuthRateLimitService } = require('./dist/src/auth/auth-rate-limit.service');
+const { AuthRepository } = require('./dist/src/auth/auth.repository');
+const { AuthService } = require('./dist/src/auth/auth.service');
+const { AnalyticsCacheService } = require('./dist/src/analytics/analytics-cache.service');
+const { PrismaService } = require('./dist/src/database/prisma.service');
+const { loadTlsCaCertificate } = require('./dist/src/config/tls-ca');
+const { redisConnection } = require('./dist/src/rsvps/redis-connection');
+const { PrivacyService } = require('./dist/src/privacy/privacy.service');
+
+async function main() {
+  const config = new ConfigService(validateEnvironment(process.env));
+  const prisma = new PrismaService(config);
+  const redisCa = loadTlsCaCertificate(
+    config.get('REDIS_TLS_CA_CERT_PATH', { infer: true }),
+    'REDIS_TLS_CA_CERT_PATH',
+  );
+  const redis = new Redis(
+    redisConnection(
+      config.get('REDIS_URL', { infer: true }),
+      config.get('NODE_ENV', { infer: true }),
+      redisCa,
+    ),
+  );
+  const rateLimit = new AuthRateLimitService(redis);
+  const analyticsCache = new AnalyticsCacheService(redis, prisma);
+  try {
+    const user = await prisma.user.findFirst({
+      where: {
+        email: 'maya.chen@example.edu',
+        role: 'STUDENT',
+        isActive: true,
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+    if (!user) throw new Error('Seeded student is unavailable.');
+
+    const auth = new AuthService(config, new AuthRepository(prisma));
+    await auth.onModuleInit();
+    const tokens = await auth.completeGoogleLogin({
+      googleSubject: 'seed-google-subject-maya-chen',
+      email: 'maya.chen@example.edu',
+      firstName: 'Maya',
+      lastName: 'Chen',
+      avatarUrl: null,
+    });
+    const session = await auth.authenticateAccessTokenSession(tokens.accessToken);
+    if (session.principal.id !== user.id) throw new Error('Seeded account identity mismatch.');
+
+    const privacy = new PrivacyService(prisma, config, rateLimit, analyticsCache);
+    await privacy.deleteOwnAccount(session.principal, session, '127.0.0.1');
+
+    const deleted = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { deletedAt: true, isActive: true },
+    });
+    if (!deleted?.deletedAt || deleted.isActive) throw new Error('Deletion did not complete.');
+    process.stdout.write(user.id);
+  } finally {
+    rateLimit.onModuleDestroy();
+    await prisma.$disconnect();
+  }
+}
+
+main().catch(() => {
+  process.stderr.write('Seeded-user deletion through the privacy service failed.\n');
+  process.exitCode = 1;
+});
+NODE
+)"
+if ! [[ "$tombstone_user_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+  echo "The seeded-user deletion flow did not return a valid user ID." >&2
+  exit 1
+fi
+
+echo "Exporting deletion tombstones to a host file for read-only replay..."
+"${compose[@]}" exec -T -e "TOMBSTONE_USER_ID=$tombstone_user_id" api node - >"$tombstone_file" <<'NODE'
+'use strict';
+const { readFileSync } = require('node:fs');
+const { Client } = require('pg');
+
+async function main() {
+  const client = new Client({
+    connectionString: process.env.DATABASE_URL,
+    ssl: {
+      ca: readFileSync(process.env.DATABASE_TLS_CA_CERT_PATH, 'utf8'),
+      rejectUnauthorized: true,
+    },
+  });
+  await client.connect();
+  try {
+    const { rows } = await client.query(
+      'SELECT id FROM users WHERE deleted_at IS NOT NULL ORDER BY id',
+    );
+    if (!rows.some(({ id }) => id === process.env.TOMBSTONE_USER_ID)) {
+      throw new Error('Deleted seeded user is missing from the tombstone export.');
+    }
+    process.stdout.write(rows.map(({ id }) => id).join('\n') + '\n');
+  } finally {
+    await client.end();
+  }
+}
+
+main().catch(() => {
+  process.stderr.write('Deletion tombstone export failed.\n');
+  process.exitCode = 1;
+});
+NODE
+if ! grep -Fqx "$tombstone_user_id" "$tombstone_file"; then
+  echo "The deleted seeded user is missing from the tombstone export." >&2
+  exit 1
+fi
+chmod 755 "$tombstone_work_dir"
+chmod 644 "$tombstone_file"
+echo "Exported $(wc -l <"$tombstone_file" | tr -d '[:space:]') deletion tombstone(s)."
 
 "${compose[@]}" exec -T postgres psql "$postgres_admin_url" -v ON_ERROR_STOP=1 \
   -c "CREATE DATABASE \"$restore_database\" OWNER uneventful_migrator" >/dev/null
@@ -153,11 +265,11 @@ fi
 "${compose[@]}" exec -T postgres psql "$restore_app_url" -v ON_ERROR_STOP=1 \
   <"$repo_root/apps/api/prisma/verify-constraints.sql" >/dev/null
 
-run_tombstone_script "$restore_migration_url" deletions.txt --dry-run
-run_tombstone_script "$restore_migration_url" deletions.txt --apply
+run_tombstone_script --dry-run
+run_tombstone_script --apply
 replay_token_version="$("${compose[@]}" exec -T postgres psql "$restore_app_url" -Atc \
   "SELECT token_version FROM users WHERE id = '$tombstone_user_id'::uuid")"
-run_tombstone_script "$restore_migration_url" deletions.txt --apply
+run_tombstone_script --apply
 replay_token_version_after="$("${compose[@]}" exec -T postgres psql "$restore_app_url" -Atc \
   "SELECT token_version FROM users WHERE id = '$tombstone_user_id'::uuid")"
 if [ "$replay_token_version" != "$replay_token_version_after" ]; then
@@ -176,5 +288,7 @@ if [ "$anonymized" != "t" ]; then
   echo "Deletion tombstone replay did not re-anonymize the restored account." >&2
   exit 1
 fi
+chmod 600 "$tombstone_file"
+chmod 700 "$tombstone_work_dir"
 
 echo "Encrypted backup restored; row counts, app-role constraints, tombstone replay, and replay idempotency passed."
