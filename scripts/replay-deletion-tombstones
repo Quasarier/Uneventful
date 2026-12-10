@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+'use strict';
+
+const { createRequire } = require('node:module');
+const { X509Certificate } = require('node:crypto');
+const {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} = require('node:fs');
+const path = require('node:path');
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function parseArguments(argv) {
+  let file;
+  let mode = 'dry-run';
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    if (argument === '--file' && argv[index + 1]) {
+      file = argv[++index];
+    } else if (argument === '--dry-run' && mode === 'dry-run') {
+      mode = 'dry-run';
+    } else if (argument === '--apply' && mode === 'dry-run') {
+      mode = 'apply';
+    } else if (argument === '--capture' && mode === 'dry-run') {
+      mode = 'capture';
+    } else {
+      throw new Error('Usage: replay-deletion-tombstones --file UUID_FILE [--apply | --capture]');
+    }
+  }
+  if (!file) {
+    throw new Error('Usage: replay-deletion-tombstones --file UUID_FILE [--apply | --capture]');
+  }
+  return { file: path.resolve(file), mode };
+}
+
+function readTombstones(file) {
+  if (!existsSync(file)) throw new Error('Deletion tombstone file does not exist.');
+  const lines = readFileSync(file, 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => line.length > 0);
+  if (lines.some((line) => !uuidPattern.test(line))) {
+    throw new Error('Deletion tombstone file must contain one UUID per line.');
+  }
+  return [...new Set(lines.map((line) => line.toLowerCase()))];
+}
+
+function loadPgClient() {
+  const candidates = [
+    path.resolve(__dirname, '../apps/api/package.json'),
+    path.resolve(__dirname, 'package.json'),
+  ];
+  for (const packagePath of candidates) {
+    try {
+      return createRequire(packagePath)('pg').Client;
+    } catch (error) {
+      if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    }
+  }
+  throw new Error('The API pg dependency is unavailable.');
+}
+
+function getTlsConfiguration() {
+  const connectionString = process.env.RESTORE_DATABASE_URL;
+  const caPath = process.env.DATABASE_TLS_CA_CERT_PATH;
+  if (!connectionString || !caPath) {
+    throw new Error('RESTORE_DATABASE_URL and DATABASE_TLS_CA_CERT_PATH are required.');
+  }
+  const url = new URL(connectionString);
+  if (
+    !['postgres:', 'postgresql:'].includes(url.protocol) ||
+    url.searchParams.get('sslmode') !== 'verify-full' ||
+    url.searchParams.get('sslrootcert') !== caPath
+  ) {
+    throw new Error('Restore database URL must use sslmode=verify-full and the configured CA.');
+  }
+  const ca = readFileSync(caPath, 'utf8');
+  const certificates = [
+    ...ca.matchAll(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g),
+  ];
+  if (!certificates.length || certificates.some(([pem]) => !new X509Certificate(pem).ca)) {
+    throw new Error('Configured restore database CA must contain valid PEM CA certificates.');
+  }
+  return { connectionString, ca };
+}
+
+async function captureTombstones(client, file) {
+  const { rows } = await client.query(
+    'SELECT id FROM users WHERE deleted_at IS NOT NULL ORDER BY id',
+  );
+  const contents = rows.map(({ id }) => id).join('\n');
+  const temporary = `${file}.partial-${process.pid}`;
+  try {
+    writeFileSync(temporary, contents ? `${contents}\n` : '', { flag: 'wx', mode: 0o600 });
+    chmodSync(temporary, 0o600);
+    renameSync(temporary, file);
+  } catch (error) {
+    try {
+      unlinkSync(temporary);
+    } catch {}
+    throw error;
+  }
+  console.log(`Captured ${rows.length} deletion tombstone(s).`);
+}
+
+async function replayTombstones(client, ids, apply) {
+  await client.query('BEGIN');
+  try {
+    const { rows: lockedUsers } = await client.query(
+      'SELECT id FROM users WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+      [ids],
+    );
+    const matchingIds = lockedUsers.map(({ id }) => id);
+    if (matchingIds.length === 0) {
+      await client.query('ROLLBACK');
+      console.log('0 tombstones matched a restored user; no changes made.');
+      return;
+    }
+    const { rows: pendingUsers } = await client.query(
+      `SELECT id
+       FROM users
+       WHERE id = ANY($1::uuid[])
+         AND (
+           email IS DISTINCT FROM 'deleted+' || id::text || '@privacy.invalid'
+           OR google_subject IS DISTINCT FROM 'sha256:' || encode(
+             digest(convert_to('deleted:' || id::text, 'UTF8'), 'sha256'), 'hex'
+           )
+           OR first_name IS DISTINCT FROM 'Deleted'
+           OR last_name IS DISTINCT FROM 'User'
+           OR avatar_url IS NOT NULL
+           OR role <> 'STUDENT'::user_role
+           OR is_active
+           OR deleted_at IS NULL
+           OR deletion_requested_at IS NOT NULL
+         )
+       ORDER BY id`,
+      [matchingIds],
+    );
+    if (!apply) {
+      await client.query('ROLLBACK');
+      console.log(
+        `Dry run: ${matchingIds.length} tombstone(s) matched; ` +
+          `${pendingUsers.length} user(s) need anonymization. No changes made.`,
+      );
+      return;
+    }
+    const pendingIds = pendingUsers.map(({ id }) => id);
+    if (pendingIds.length === 0) {
+      await client.query('ROLLBACK');
+      console.log(
+        `Replayed ${matchingIds.length} tombstone(s); anonymized 0 user(s). No changes made.`,
+      );
+      return;
+    }
+
+    await client.query(
+      `INSERT INTO rsvp_promotion_outbox (id, event_id)
+       SELECT gen_random_uuid(), r.event_id
+       FROM rsvps AS r
+       JOIN events AS e ON e.id = r.event_id
+       WHERE r.user_id = ANY($1::uuid[])
+         AND e.start_at > now()
+         AND e.capacity IS NOT NULL
+         AND r.status = 'GOING'::rsvp_status`,
+      [pendingIds],
+    );
+    await client.query(
+      `UPDATE rsvps AS r
+       SET status = 'CANCELLED'::rsvp_status, waitlist_position = NULL, updated_at = now()
+       FROM events AS e
+       WHERE r.event_id = e.id
+         AND r.user_id = ANY($1::uuid[])
+         AND e.start_at > now()
+         AND r.status IN ('GOING'::rsvp_status, 'WAITLISTED'::rsvp_status)`,
+      [pendingIds],
+    );
+    await client.query(
+      `UPDATE tickets AS t
+       SET ticket_id_hash = encode(
+             digest(convert_to(gen_random_uuid()::text, 'UTF8'), 'sha256'), 'hex'
+           ),
+           status = 'REVOKED'::ticket_status,
+           revoked_at = now(),
+           updated_at = now()
+       FROM rsvps AS r
+       WHERE t.rsvp_id = r.id AND r.user_id = ANY($1::uuid[])`,
+      [pendingIds],
+    );
+    await client.query(
+      `UPDATE rsvps
+       SET user_id = NULL, waitlist_position = NULL, updated_at = now()
+       WHERE user_id = ANY($1::uuid[])`,
+      [pendingIds],
+    );
+    await client.query(
+      `UPDATE moderation_reports
+       SET open_key = NULL, note = NULL
+       WHERE reporter_id = ANY($1::uuid[])`,
+      [pendingIds],
+    );
+    await client.query(
+      `UPDATE notification_deliveries
+       SET status = 'CANCELLED'::notification_delivery_status, locked_at = NULL, updated_at = now()
+       WHERE status IN ('PENDING'::notification_delivery_status, 'PROCESSING'::notification_delivery_status)
+         AND notification_id IN (
+           SELECT id FROM notifications WHERE user_id = ANY($1::uuid[])
+         )`,
+      [pendingIds],
+    );
+    for (const table of [
+      'notifications',
+      'notification_preferences',
+      'notification_consents',
+      'recommendation_preferences',
+      'recommendation_consents',
+      'privacy_consents',
+      'push_subscriptions',
+      'club_follows',
+      'club_memberships',
+    ]) {
+      await client.query(`DELETE FROM ${table} WHERE user_id = ANY($1::uuid[])`, [pendingIds]);
+    }
+    await client.query(
+      'UPDATE refresh_tokens SET replaced_by_id = NULL WHERE user_id = ANY($1::uuid[])',
+      [pendingIds],
+    );
+    await client.query('DELETE FROM refresh_tokens WHERE user_id = ANY($1::uuid[])', [pendingIds]);
+
+    const { rowCount } = await client.query(
+      `UPDATE users
+       SET email = 'deleted+' || id::text || '@privacy.invalid',
+           google_subject = 'sha256:' || encode(
+             digest(convert_to('deleted:' || id::text, 'UTF8'), 'sha256'), 'hex'
+           ),
+           first_name = 'Deleted',
+           last_name = 'User',
+           avatar_url = NULL,
+           role = 'STUDENT'::user_role,
+           is_active = FALSE,
+           deleted_at = COALESCE(deleted_at, now()),
+           deletion_requested_at = NULL,
+           token_version = token_version + 1,
+           updated_at = now()
+       WHERE id = ANY($1::uuid[])
+         AND (
+           email IS DISTINCT FROM 'deleted+' || id::text || '@privacy.invalid'
+           OR google_subject IS DISTINCT FROM 'sha256:' || encode(
+             digest(convert_to('deleted:' || id::text, 'UTF8'), 'sha256'), 'hex'
+           )
+           OR first_name IS DISTINCT FROM 'Deleted'
+           OR last_name IS DISTINCT FROM 'User'
+           OR avatar_url IS NOT NULL
+           OR role <> 'STUDENT'::user_role
+           OR is_active
+           OR deleted_at IS NULL
+           OR deletion_requested_at IS NOT NULL
+         )`,
+      [pendingIds],
+    );
+    await client.query('COMMIT');
+    console.log(`Replayed ${matchingIds.length} tombstone(s); anonymized ${rowCount} user(s).`);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
+}
+
+async function main() {
+  const { file, mode } = parseArguments(process.argv.slice(2));
+  const Client = loadPgClient();
+  const tls = getTlsConfiguration();
+  const client = new Client({
+    connectionString: tls.connectionString,
+    ssl: { ca: tls.ca, rejectUnauthorized: true },
+  });
+  await client.connect();
+  try {
+    if (mode === 'capture') {
+      await captureTombstones(client, file);
+      return;
+    }
+    const ids = readTombstones(file);
+    if (ids.length === 0) throw new Error('Deletion tombstone file contains no UUIDs.');
+    await replayTombstones(client, ids, mode === 'apply');
+  } finally {
+    await client.end();
+  }
+}
+
+main().catch((error) => {
+  const message = error instanceof Error ? error.message : 'Unexpected tombstone replay failure.';
+  console.error(`Deletion tombstone replay failed: ${message}`);
+  process.exitCode = 1;
+});

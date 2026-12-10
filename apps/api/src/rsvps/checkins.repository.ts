@@ -12,7 +12,7 @@ import {
   PrivacyConsentType,
   RsvpStatus,
   TicketStatus,
-  type Prisma,
+  Prisma,
 } from '../../generated/prisma/client';
 import type { AuthPrincipal } from '../auth/auth.types';
 import { PrismaService } from '../database/prisma.service';
@@ -184,12 +184,47 @@ export class CheckinsRepository {
     return result;
   }
 
-  async lookup(eventId: string, actor: AuthPrincipal, query: ManualCheckinLookupDto) {
+  async lookup(
+    eventId: string,
+    actor: AuthPrincipal,
+    query: ManualCheckinLookupDto,
+    actorIp: string,
+  ) {
     const page = query.page;
     const limit = Math.min(query.limit, MAX_MANUAL_CHECKIN_PAGE_SIZE);
     return this.prisma.$transaction(async (tx) => {
       await this.authorizeEvent(tx, eventId, actor);
+      const [firstNameQuery, ...lastNameQueryParts] = query.q.split(/\s+/);
+      const lastNameQuery = lastNameQueryParts.join(' ');
+      const eligibleRsvps = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT r.id
+        FROM rsvps AS r
+        JOIN users AS u ON u.id = r.user_id
+        JOIN LATERAL (
+          SELECT pc.action
+          FROM privacy_consents AS pc
+          WHERE pc.user_id = u.id
+            AND pc.type = ${PrivacyConsentType.ATTENDEE_NAME_VISIBILITY}::privacy_consent_type
+          ORDER BY pc.created_at DESC, pc.id DESC
+          LIMIT 1
+        ) AS latest_consent ON true
+        WHERE r.event_id = ${eventId}::uuid
+          AND r.status IN (
+            ${RsvpStatus.GOING}::rsvp_status,
+            ${RsvpStatus.CHECKED_IN}::rsvp_status
+          )
+          AND latest_consent.action = ${NotificationConsentAction.GRANTED}::notification_consent_action
+          AND (
+            strpos(lower(u.first_name), lower(${query.q})) > 0
+            OR strpos(lower(u.last_name), lower(${query.q})) > 0
+            OR (
+              strpos(lower(u.first_name), lower(${firstNameQuery})) > 0
+              AND strpos(lower(u.last_name), lower(${lastNameQuery})) > 0
+            )
+          )
+      `);
       const where: Prisma.RsvpWhereInput = {
+        id: { in: eligibleRsvps.map(({ id }) => id) },
         eventId,
         status: { in: [RsvpStatus.GOING, RsvpStatus.CHECKED_IN] },
         user: {
@@ -212,18 +247,6 @@ export class CheckinsRepository {
                   },
                 ],
               },
-              ...(actor.role === 'ADMIN'
-                ? []
-                : [
-                    {
-                      privacyConsents: {
-                        some: {
-                          type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY,
-                          action: NotificationConsentAction.GRANTED,
-                        },
-                      },
-                    },
-                  ]),
             ],
           },
         },
@@ -243,12 +266,6 @@ export class CheckinsRepository {
               select: {
                 firstName: true,
                 lastName: true,
-                privacyConsents: {
-                  where: { type: PrivacyConsentType.ATTENDEE_NAME_VISIBILITY },
-                  orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-                  take: 1,
-                  select: { action: true },
-                },
               },
             },
           },
@@ -257,6 +274,7 @@ export class CheckinsRepository {
       await tx.auditLog.create({
         data: {
           actorId: actor.id,
+          actorIp,
           action: 'CHECKIN_ATTENDEE_LOOKUP',
           entityType: 'Event',
           entityId: eventId,
@@ -267,11 +285,8 @@ export class CheckinsRepository {
         data: rsvps.map((rsvp) => ({
           rsvpId: rsvp.id,
           displayName:
-            actor.role === 'ADMIN' ||
-            rsvp.user?.privacyConsents[0]?.action === NotificationConsentAction.GRANTED
-              ? `${rsvp.user?.firstName ?? ''} ${rsvp.user?.lastName ?? ''}`.trim() ||
-                'Private attendee'
-              : 'Private attendee',
+            `${rsvp.user?.firstName ?? ''} ${rsvp.user?.lastName ?? ''}`.trim() ||
+            'Private attendee',
           status: rsvp.status,
           checkedInAt: rsvp.checkedInAt,
         })),

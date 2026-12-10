@@ -26,9 +26,17 @@ function errorCodeFor(status: number): string {
       return 'TOO_MANY_REQUESTS';
     case HttpStatus.PAYLOAD_TOO_LARGE:
       return 'PAYLOAD_TOO_LARGE';
+    case HttpStatus.SERVICE_UNAVAILABLE:
+      return 'SERVICE_UNAVAILABLE';
     default:
       return status >= 500 ? 'INTERNAL_SERVER_ERROR' : 'HTTP_ERROR';
   }
+}
+
+function isDatabasePoolTimeout(exception: unknown): boolean {
+  return (
+    exception instanceof Error && exception.message === 'timeout exceeded when trying to connect'
+  );
 }
 
 @Catch()
@@ -66,8 +74,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
       typeof exception === 'object' && exception !== null && 'type' in exception
         ? exception.type
         : undefined;
-    const status =
-      exception instanceof HttpException
+    const databasePoolTimeout = isDatabasePoolTimeout(exception);
+    const status = databasePoolTimeout
+      ? HttpStatus.SERVICE_UNAVAILABLE
+      : exception instanceof HttpException
         ? exception.getStatus()
         : bodyParserError === 'entity.too.large' || bodyParserError === 'parameters.too.many'
           ? HttpStatus.PAYLOAD_TOO_LARGE
@@ -119,6 +129,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof AuthRateLimitExceededException) {
       response.setHeader('Retry-After', String(exception.retryAfterSeconds));
+    } else if (databasePoolTimeout) {
+      response.setHeader('Retry-After', '5');
     }
 
     response.status(status).json({

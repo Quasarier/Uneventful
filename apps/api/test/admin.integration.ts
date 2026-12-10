@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { AdminAccessGuard } from '../src/admin/admin-access.guard';
 import { AdminController } from '../src/admin/admin.controller';
 import { AdminService } from '../src/admin/admin.service';
+import { ClubVerificationController } from '../src/clubs/club-verification.controller';
 import { ADMIN_ONLY_KEY } from '../src/auth/auth.decorators';
 import { EventsController } from '../src/events/events.controller';
 import { EventsService } from '../src/events/events.service';
@@ -48,10 +49,12 @@ let authConfig: ConfigService<Environment, true>;
 let authRateLimit: AuthRateLimitService;
 let adminService: AdminService;
 let analyticsCache: AnalyticsCacheService;
+let integrationPrisma: PrismaService | undefined;
 let routeMatrixApp: INestApplication | undefined;
 let routeMatrixBaseUrl: string;
 
 Reflect.defineMetadata('design:paramtypes', [AdminService, VenuesService], AdminController);
+Reflect.defineMetadata('design:paramtypes', [PrismaService], ClubVerificationController);
 Reflect.defineMetadata(
   'design:paramtypes',
   [AuthService, ConfigService, AuthRateLimitService],
@@ -65,7 +68,7 @@ Reflect.defineMetadata(
 );
 
 @Module({
-  controllers: [AdminController],
+  controllers: [AdminController, ClubVerificationController],
   providers: [
     { provide: AuthService, useFactory: () => authService },
     { provide: ConfigService, useFactory: () => authConfig },
@@ -76,6 +79,7 @@ Reflect.defineMetadata(
     },
     { provide: AdminService, useFactory: () => adminService },
     { provide: VenuesService, useValue: {} },
+    { provide: PrismaService, useFactory: () => integrationPrisma },
   ],
 })
 class AdminAccessIntegrationModule {}
@@ -178,6 +182,7 @@ describe('admin access PostgreSQL/Redis integration', () => {
     authConfig = new ConfigService<Environment, true>(environment);
     prisma = new PrismaService(authConfig);
     await prisma.$connect();
+    integrationPrisma = prisma;
     const repository = new AuthRepository(prisma);
     authService = new AuthService(authConfig, repository);
     await authService.onModuleInit();
@@ -267,6 +272,52 @@ describe('admin access PostgreSQL/Redis integration', () => {
     });
     expect(revokedResponse.status).toBe(404);
     expect(await revokedResponse.json()).toEqual(anonymousBody);
+  });
+
+  it('returns only allowlisted verification fields to non-admin club members', async () => {
+    const student = await createSession('STUDENT');
+    const admin = await createSession('ADMIN');
+    const clubId = await createClub(admin.principal.id);
+    await prisma!.club.update({
+      where: { id: clubId },
+      data: { verificationReason: 'Internal administrator review.' },
+    });
+    await prisma!.clubMembership.createMany({
+      data: [
+        {
+          userId: student.principal.id,
+          clubId,
+          role: 'MEMBER',
+          status: 'ACTIVE',
+        },
+        {
+          userId: admin.principal.id,
+          clubId,
+          role: 'MEMBER',
+          status: 'ACTIVE',
+        },
+      ],
+    });
+
+    const studentResponse = await fetch(`${baseUrl}/clubs/${clubId}/verification`, {
+      headers: { Authorization: `Bearer ${student.accessToken}` },
+    });
+    expect(studentResponse.status).toBe(200);
+    const studentBody = await studentResponse.json();
+    expect(Object.keys(studentBody).sort()).toEqual(['updatedAt', 'verificationStatus']);
+    expect(JSON.stringify(studentBody)).not.toContain('Internal administrator review.');
+
+    const adminResponse = await fetch(`${baseUrl}/clubs/${clubId}/verification`, {
+      headers: { Authorization: `Bearer ${admin.accessToken}` },
+    });
+    expect(adminResponse.status).toBe(200);
+    const adminBody = await adminResponse.json();
+    expect(Object.keys(adminBody).sort()).toEqual([
+      'updatedAt',
+      'verificationReason',
+      'verificationStatus',
+    ]);
+    expect(adminBody.verificationReason).toBe('Internal administrator review.');
   });
 
   it('returns 429 with Retry-After after the per-admin request limit', async () => {
@@ -882,6 +933,89 @@ describe('admin access PostgreSQL/Redis integration', () => {
     ).toBe(1);
   });
 
+  it('keeps organizer role and active memberships consistent across 50 concurrent grant/revoke races', async () => {
+    const admin = await createSession('ADMIN');
+    const organizer = await createSession('ORGANIZER');
+    const clubToRevoke = await createClub(admin.principal.id);
+    const clubToGrant = await createClub(admin.principal.id);
+
+    for (let iteration = 0; iteration < 50; iteration += 1) {
+      await prisma!.clubMembership.upsert({
+        where: {
+          clubId_userId: { clubId: clubToRevoke, userId: organizer.principal.id },
+        },
+        create: {
+          clubId: clubToRevoke,
+          userId: organizer.principal.id,
+          role: 'OFFICER',
+          status: 'ACTIVE',
+          joinedAt: new Date(),
+        },
+        update: { status: 'ACTIVE', leftAt: null, joinedAt: new Date() },
+      });
+      await prisma!.clubMembership.upsert({
+        where: {
+          clubId_userId: { clubId: clubToGrant, userId: organizer.principal.id },
+        },
+        create: {
+          clubId: clubToGrant,
+          userId: organizer.principal.id,
+          role: 'OFFICER',
+          status: 'LEFT',
+          leftAt: new Date(),
+        },
+        update: { status: 'LEFT', leftAt: new Date() },
+      });
+
+      await Promise.all([
+        adminService.grantOrganizerMembership(
+          admin.principal,
+          organizer.principal.id,
+          clubToGrant,
+          `Concurrent grant ${iteration}.`,
+          '127.0.0.1',
+        ),
+        adminService.revokeOrganizerMembership(
+          admin.principal,
+          organizer.principal.id,
+          clubToRevoke,
+          `Concurrent revoke ${iteration}.`,
+          '127.0.0.1',
+        ),
+      ]);
+
+      const [user, activeMembershipCount, grantedMembership, revokedMembership] = await Promise.all(
+        [
+          prisma!.user.findUniqueOrThrow({
+            where: { id: organizer.principal.id },
+            select: { role: true },
+          }),
+          prisma!.clubMembership.count({
+            where: { userId: organizer.principal.id, status: 'ACTIVE' },
+          }),
+          prisma!.clubMembership.findUniqueOrThrow({
+            where: {
+              clubId_userId: { clubId: clubToGrant, userId: organizer.principal.id },
+            },
+            select: { status: true },
+          }),
+          prisma!.clubMembership.findUniqueOrThrow({
+            where: {
+              clubId_userId: { clubId: clubToRevoke, userId: organizer.principal.id },
+            },
+            select: { status: true },
+          }),
+        ],
+      );
+      expect(user.role, `role invariant at iteration ${iteration}`).toBe('ORGANIZER');
+      expect(activeMembershipCount, `active membership at iteration ${iteration}`).toBeGreaterThan(
+        0,
+      );
+      expect(grantedMembership.status).toBe('ACTIVE');
+      expect(revokedMembership.status).toBe('LEFT');
+    }
+  });
+
   it('enforces report uniqueness, rate limits, masked reporter access, and all moderation outcomes', async () => {
     const admin = await createSession('ADMIN');
     const reporter = await createSession('STUDENT');
@@ -1017,7 +1151,9 @@ describe('admin access PostgreSQL/Redis integration', () => {
         limit: 10,
       });
       expect(listed.data.some(({ id }) => id === eventId)).toBe(false);
-      await expect(analyticsService.exportAttendees(admin.principal, eventId)).rejects.toThrow();
+      await expect(
+        analyticsService.exportAttendees(admin.principal, eventId, '127.0.0.1'),
+      ).rejects.toThrow();
     }
     const cancellationAudit = await prisma!.auditLog.findFirstOrThrow({
       where: {

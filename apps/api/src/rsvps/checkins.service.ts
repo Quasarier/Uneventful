@@ -23,8 +23,8 @@ export class CheckinsService {
     return this.repository.syncCheckins(eventId, actor, dto.scans);
   }
 
-  lookup(eventId: string, actor: AuthPrincipal, query: ManualCheckinLookupDto) {
-    return this.repository.lookup(eventId, actor, query);
+  lookup(eventId: string, actor: AuthPrincipal, query: ManualCheckinLookupDto, actorIp: string) {
+    return this.repository.lookup(eventId, actor, query, actorIp);
   }
 
   manualCheckIn(eventId: string, actor: AuthPrincipal, dto: ManualCheckinDto) {

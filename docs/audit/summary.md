@@ -1,108 +1,71 @@
-# Independent Security Review Summary
+# Independent Application Security Review — Executive Summary
 
-## Executive summary
+**Audit Date:** 2026-12-07  
+**Repository:** Uneventful (`apps/api`, `apps/web`, PostgreSQL/Prisma, Redis/BullMQ, Socket.IO, S3-compatible object storage, Docker, GitHub Actions)  
+**Standards Evaluated:** OWASP ASVS v4.0.3 Level 2, OWASP API Security Top 10 (2023), and `docs/threat-model.md`
 
-**Recommendation: NO-GO for a limited pilot with real students at this time.**
-The reported dependency advisories, API route-contract gap, and COOP exception
-have been remediated in the working tree. Local checks verify the dependency
-audit, route parity, strict opener policy, and OAuth completion flow. The
-recommendation remains NO-GO because full-history secret-scan coverage is
-unproven, the Phase 1 STRIDE model is absent, and production/provider controls
-remain unverified.
+---
 
-This is a repository-level security review, not an ASVS certification or a
-production penetration test. The selected remediation changed application
-code, OpenAPI, tests, and dependency overrides. No new dependencies were
-added, and no commit was created.
+## 1. Executive Decision: **CONDITIONAL GO** (for a Limited Pilot)
 
-## Findings
+The Uneventful codebase demonstrates strong security engineering across authentication (Google OIDC PKCE + nonce + signed state, RS256 JWT with live PostgreSQL session/role/version validation, rotational single-use refresh tokens with family revocation), WebSocket isolation, database privilege separation (`uneventful_app` vs `uneventful_migrator` + append-only `audit_logs` triggers), image sanitization via Sharp, concurrency locking on RSVPs/tickets/venues, and container hardening.
 
-| ID      | Severity | Summary                                                                                                                                                                                                                       |
-| ------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SEC-002 | High     | `cross-spawn@7.1.1` remediation applied; `pnpm audit --audit-level=low` clean. [`findings.md`](./findings.md#sec-002--vulnerable-cross-spawn-version-is-forced-by-the-root-override)                                          |
-| SEC-003 | Medium   | OpenAPI now covers all 83 runtime operations; normalized parity test passes. [`findings.md`](./findings.md#sec-003--api-scan-contract-omits-runtime-operations)                                                               |
-| SEC-004 | Low      | API/web COOP set to `same-origin`; OAuth uses a non-authoritative BroadcastChannel signal plus server-validated refresh. [`findings.md`](./findings.md#sec-004--coop-exception-weakens-opener-isolation-on-application-pages) |
-| SEC-005 | High     | Engine.IO updated to patched `6.6.13`; dependency audit clean. [`findings.md`](./findings.md#sec-005--engineio-denial-of-service-dependency-advisory)                                                                         |
-| SEC-006 | Low      | Minimatch updated to patched `11.0.10`; dependency audit clean. [`findings.md`](./findings.md#sec-006--minimatch-matcher-cache-advisory)                                                                                      |
+However, **four application-level privacy/integrity defects (`F-01` through `F-04`) reproduced live during this review** and **pre-launch operational controls** must be resolved before exposing a pilot to real student and club data:
 
-SEC-001's plaintext PostgreSQL/Redis configuration finding is resolved in code;
-deployed trust chains and managed-service configuration remain unverified. No
-other high-confidence remotely exploitable application vulnerability was
-confirmed in the reviewed repository.
+### Mandatory Pre-Pilot Conditions (Blocking)
 
-## Requirements, tests, and results
+1. **Fix F-01 (High):** Update `CheckinsRepository.lookup` (`apps/api/src/rsvps/checkins.repository.ts:215-226`) so non-admin searches evaluate only the **latest** `ATTENDEE_NAME_VISIBILITY` record per user (`action = GRANTED`), eliminating name-query existence inference for opted-out attendees. Add an integration regression test.
+2. **Fix F-02 (Medium):** Serialize `AdminService.grantOrganizerMembership` and `revokeOrganizerMembership` (`apps/api/src/admin/admin.service.ts:513-728`) with a user row lock (`FOR UPDATE`) so concurrent membership changes cannot demote `user.role` to `STUDENT` while leaving an active `OFFICER` `club_membership`. Add a concurrency test.
+3. **Fix F-03 (Medium):** Restrict `GET /api/v1/clubs/:clubId/verification` (`apps/api/src/clubs/club-verification.controller.ts:19-44`) to club officers (`OFFICER`/`PRESIDENT`) or admins, preventing regular `STUDENT` `MEMBER`s from reading admin `verificationReason` notes. Update `permission-matrix.ts` and `data-inventory.md`.
+4. **Fix F-04 (Medium):** Exclude `CANCELLED` RSVPs for non-admin callers in `AnalyticsService.exportAttendees` (`apps/api/src/analytics/analytics.service.ts:372-378`) to match `RsvpsRepository.listEventAttendees`, and log `actorIp` in attendee export, lookup, and follow audit rows.
+5. **Restore Tombstone Reconciliation (`F-06`):** Establish an out-of-band deletion-tombstone log and tested reconciliation procedure (or document a manual pre-exposure tombstone reconciliation checklist tied to exported deletion IDs) before enabling production backups so restores do not resurrect deleted student accounts.
+6. **Production Environment Verification:** Independently confirm live Google OAuth app configuration, AWS S3 bucket policy/IAM/lifecycle/KMS encryption (`infra/aws/*.json`), Resend domain authentication, managed PostgreSQL/Redis CA bundles (`sslmode=verify-full` / `rediss://`), and GitHub branch protection / environment approval policies (cannot be verified from repo code alone).
 
-The full API unit suite was not rerun in this follow-up; the metrics-controller
-unit tests (5 tests) and route-parity tests (4 tests) were run separately. The
-full integration, browser, load, Semgrep, and ZAP results below were executed
-after the latest remediation.
+### Recommended Post-Fix / Short-Term Hardening
 
-| Requirement / check                         | Test or command                                                                                                                                   | Result                                                                                                                                                                                                                                                  |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Workflow file references                    | `node scripts/check-workflow-references.mjs` (run by `scripts/test-integration-local.sh`)                                                         | **Passed:** 14 references checked.                                                                                                                                                                                                                      |
-| Semgrep                                     | pinned CI Semgrep 1.185.0 rules, executed with the matching local CLI because the Windows-mounted container stalled; exact scan options preserved | **Passed:** 316 tracked files, 112 rules, 0 findings.                                                                                                                                                                                                   |
-| API integration and live HTTP/socket probes | `RUN_E2E=1 bash scripts/test-integration-local.sh` → API Vitest integration suite                                                                 | **Passed:** 8 files, 138/138 tests. Includes masked IDOR responses, RSVP races, refresh replay, cookie/CSRF checks, spoofed `X-Forwarded-For`, per-IP 429, and WebSocket authorization.                                                                 |
-| Playwright                                  | Same runner, full `apps/web` E2E suite                                                                                                            | **Passed:** 38/38 tests.                                                                                                                                                                                                                                |
-| k6 RSVP concurrency                         | Same runner, `tests/load/rsvp-burst.js`                                                                                                           | **Passed:** 200/200 RSVPs, 0 invalid responses; RSVP p50 4.41s, p95 4.46s. Transaction acquisition p50 1.737s/p95 3.489s; event-row lock query p50 170ms/p95 257ms; user-row lock query p50 1.5ms/p95 3.8ms; remaining work/commit p50 19ms/p95 35.4ms. |
-| Other k6 load profiles                      | Same runner: `checkin-burst.js`, `login-refresh-burst.js`, `dashboard-sockets.js`                                                                 | **Passed:** 50/50 check-ins (p95 1.27s); 200/200 login-refresh iterations (refresh p95 1.20s); 50/50 socket joins (p95 740ms). All scenario checks passed.                                                                                              |
-| ZAP API scan                                | Same runner; pinned ZAP scan uses a generated copy of the complete OpenAPI contract                                                               | **Passed:** 0 FAIL, 0 WARN, 119 PASS, four Informational alerts. Only the external Google OAuth start/callback paths are omitted from the scan copy; both remain in the source contract and route-parity tests.                                         |
-| ZAP baseline scan                           | Same runner, built web application                                                                                                                | **Passed blocking thresholds:** 31 URLs, 0 FAIL, 66 PASS; two non-blocking warning classes (`10049` x10, `10109` x2); four Informational alerts. No COOP warning.                                                                                       |
-| OSV                                         | OSV Scanner v2.2.2 against `pnpm-lock.yaml`                                                                                                       | **Not freshly verified:** prior 956-package result predates latest dependency overrides.                                                                                                                                                                |
-| Trivy images                                | Pinned Trivy; `--ignore-unfixed --severity HIGH,CRITICAL --exit-code 1`                                                                           | **Not freshly verified after dependency changes:** rescan API, migration, web, PostgreSQL, and Redis images before release.                                                                                                                             |
-| Gitleaks history                            | Gitleaks v8.30.1, redacted, `--log-opts=--all`                                                                                                    | **Inconclusive; not rerun in this follow-up:** prior scan covered 202 commits with one likely false-positive historical alert; Git reports 353 reachable commits, so all-ref coverage remains unestablished.                                            |
-| Dependency audit                            | `corepack pnpm audit --audit-level=low`                                                                                                           | **Passed:** `No known vulnerabilities found` after the cross-spawn, Engine.IO, and minimatch overrides.                                                                                                                                                 |
-| API route contract parity                   | `Nest route permission matrix`                                                                                                                    | **Passed:** 83 runtime method/path pairs match the 68-path OpenAPI source contract.                                                                                                                                                                     |
-| Disposable services and migration setup     | Integration runner's PostgreSQL/Redis setup, migrations, constraints, role privileges, audit triggers, and seed checks                            | **Passed** as part of the 138-test integration run. Unauthenticated `/api/v1/metrics` returned the masked 404 in the runner smoke check.                                                                                                                |
+- **F-05 (Medium):** Extend club suspension to block check-ins, ticket issuance, and dashboard sockets for ongoing events (`startAt <= now`), and fix `!event.isPublic` checks that block private-club approved event ticketing/check-ins.
+- **F-07 (Low):** Add a dedicated per-IP Redis rate limit (e.g., 60–120/min) on `POST /api/v1/auth/refresh` and `POST /api/v1/auth/logout`.
+- **F-08 & Doc Sync:** Align `followClub` with active/non-suspended clubs, align masked-404 `path`/`message` formatting (`F-09`) if desired, and update `docs/threat-model.md` and `docs/security-baseline.md` (notably DNS-pinning mitigation in `createPinnedPushAgent` and current Trivy counts).
 
-These are local results. No deployment, live OAuth provider, cloud account,
-or production database/Redis endpoint was accessed.
+---
 
-## STRIDE traceability
+## 2. Executed Checks, Scanners & Live Probes (Observed Results)
 
-No Phase 1 / STRIDE threat-model document was found after searching the
-repository for `STRIDE`, `Phase 1`, `phase-1`, and `threat model`. Therefore,
-the review cannot enumerate the model's threats or map every threat to a
-mitigation and test. Create or restore the threat model and link each threat to
-an implementation control and executable test before treating threat
-traceability as complete.
+Every check below was executed directly during this review on 2026-12-07 against commit state at `HEAD`:
 
-## Residual risks and pilot conditions
+| Check / Tool                | Scope & Command Basis                                                                                                                                                  | Observed Result                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Static Policy Scripts**   | `check-pinned-actions.mjs`, `check-workflow-references.mjs`, `validate-s3-templates.mjs`, `check-license-inventory.test.mjs`                                           | All exited `0`: 1 workflow full-SHA verified; 14 local workflow refs valid; 6/6 S3 template checks `PASS`; 5/5 license inventory tests passed (16 license expressions, LGPL allowlist enforced).                                                                                                                                                                                                                                     |
+| **Lint & Typecheck**        | `corepack pnpm lint` (`--max-warnings=0`), `corepack pnpm typecheck` (`apps/api` + `tsconfig.prisma.json` + `apps/web`)                                                | Passed (`0` errors, `0` warnings).                                                                                                                                                                                                                                                                                                                                                                                                   |
+| **Unit Tests (Vitest)**     | `corepack pnpm test` across `apps/api` and `apps/web`                                                                                                                  | **Passed:** `apps/api`: `47` test files, `277` tests passed; `apps/web`: `3` test files, `13` tests passed.                                                                                                                                                                                                                                                                                                                          |
+| **Integration Tests**       | `apps/api` PostgreSQL/Redis/VersityGW suite (`scripts/test-integration-local.sh`)                                                                                      | **Passed:** `8` test files (`admin`, `auth`, `auth-rate-limit`, `events`, `health`, `notifications`, `privacy`, `rsvps`), `139` tests passed (`63.49s`). Includes DB `verify-constraints.sql`, `verify-audit-immutability.sql`, push encryption dry-run/apply, `prisma migrate diff`, and production seed guard refusal.                                                                                                             |
+| **Playwright E2E**          | `apps/web` (`PLAYWRIGHT_WORKERS=2`) against live API/DB/Redis/S3                                                                                                       | **Passed:** `38` / `38` tests passed (`1.1m`) covering axe WCAG A/AA, nonce CSP enforcement, COOP/BroadcastChannel OAuth popup, XSS payloads, session refresh/logout, offline IndexedDB scanner cleanup, analytics/CSV, notification/privacy controls, and WebSocket dashboard.                                                                                                                                                      |
+| **k6 Load Scenarios**       | 4 pinned `tests/load/*.js` scenarios (`test-integration-local.sh`)                                                                                                     | **Passed:** `rsvp-burst` (200 VUs, 202/202 checks, 0% errors/invalid, p95 `3.15s`); `checkin-burst` (50 VUs, 52/52 checks, 0% errors/invalid, p95 `1.07s`); `login-refresh-burst` (200 VUs, 402/402 checks, 0% errors/invalid, refresh p95 `827.46ms`); `dashboard-sockets` (50 VUs, 52/52 checks, 0% failures, join p95 `533.29ms`).                                                                                                |
+| **Semgrep SAST**            | `semgrep/semgrep:1.185.0` (`p/owasp-top-ten`, `p/typescript`)                                                                                                          | **Passed:** `112` rules across `317` files: `0` findings.                                                                                                                                                                                                                                                                                                                                                                            |
+| **Gitleaks Secret Scan**    | `zricethezav/gitleaks:v8.30.1 git` over full git history                                                                                                               | **Passed:** `213` commits scanned (`5.75 MB`): `0` leaks found (`.gitleaksignore` excludes 2 documented prose lines in `docs/threat-model.md:40` and `docs/data-inventory.md:34`).                                                                                                                                                                                                                                                   |
+| **Dependency Audits**       | `pnpm audit --audit-level=low`, `npm audit --prefix apps/api`, `npm audit --prefix apps/web`                                                                           | **Passed:** `0` vulnerabilities across all three checks.                                                                                                                                                                                                                                                                                                                                                                             |
+| **OSV Scanner**             | `ghcr.io/google/osv-scanner:v2.2.2 --lockfile=pnpm-lock.yaml`                                                                                                          | **Passed:** `956` packages scanned, `0` issues found.                                                                                                                                                                                                                                                                                                                                                                                |
+| **Hadolint**                | `hadolint/hadolint:v2.14.0-alpine` on all 4 Dockerfiles (`apps/api`, `apps/web`, `postgres`, `redis`)                                                                  | **Passed:** exit code `0` on all 4 Dockerfiles.                                                                                                                                                                                                                                                                                                                                                                                      |
+| **Trivy Container Scans**   | `aquasec/trivy:0.69.3` on all 5 rebuilt `:local` images (`--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1`)                                                    | **Passed (`0` fixable HIGH/CRITICAL):** `uneventful-api:local` (`46` High, `0` Crit unfixed); `uneventful-api-migrate:local` (`46` High, `0` Crit unfixed); `uneventful-web:local` (`46` High, `0` Crit unfixed); `uneventful-postgres:local` (`65` High, `1` Crit unfixed); `uneventful-redis:local` (`16` High, `1` Crit unfixed).                                                                                                 |
+| **OWASP ZAP Scans**         | Local ZAP API scan (`openapi-zap.yaml`, 92 imported / 237 URLs) & Baseline scan (`http://host.docker.internal:3000/login`, 31 URLs)                                    | **Passed:** API scan `PASS: 119`, `FAIL-NEW: 0`, `WARN-NEW: 0`, 4 Informational alerts reviewed; Baseline scan `PASS: 66`, `FAIL-NEW: 0`, `WARN-NEW: 2` (`10049` x10, `10109` x2), 4 Informational alerts reviewed.                                                                                                                                                                                                                  |
+| **Compose Prod-Like Smoke** | `scripts/smoke-compose-prod-like.sh`                                                                                                                                   | **Passed:** verified non-root users, read-only root FS, private DB/Redis ports, readiness (`/api/v1/health/ready` -> `ok`), migration-role separation, and encrypted backup/restore.                                                                                                                                                                                                                                                 |
+| **Live Throwaway Probes**   | Custom Node/PG/Socket.IO probe (`scratch/probe-api.mjs` outside repo) against local Postgres + Redis + VersityGW + API (`test/e2e/server.ts`) + Next.js (`next start`) | Executed 11 scenarios: confirmed headers/cookies (`HttpOnly; Secure; SameSite=Lax`, HSTS, CSP, COOP), CSRF/Origin enforcement, refresh replay family revocation, RSVP/venue/check-in race serialization, `X-Forwarded-For` spoof immunity (`10x 204`, `5x 429`), WebSocket origin/auth/room isolation, polyglot/SVG/oversize upload rejection, and CSV formula prefixing — **and reproduced F-01, F-02, F-03, F-04, and F-09 live.** |
 
-The following exact conditions should be met before reconsidering a pilot:
+---
 
-1. Rerun Gitleaks against a complete trusted clone and reconcile the
-   202-versus-353 commit coverage discrepancy; investigate the single
-   redacted historical alert before release.
-2. Verify production PostgreSQL certificate validation (`sslmode=verify-full`)
-   and Redis `rediss://` CA trust, plus origin/proxy and secret-manager
-   settings, in the actual deployment topology.
-3. Verify cloud object-storage policy, backup encryption/retention/restoration,
-   and deletion/tombstone reconciliation with the relevant provider owners.
-4. Restore or replace the missing Phase 1 STRIDE model and map each threat to
-   an implementation control and executable test.
-5. Set and meet a documented RSVP latency target: the latest local 200-request
-   scenario had a 4.46-second p95, predominantly spent acquiring a
-   transaction (3.49-second p95).
-6. Rerun OSV and Trivy after the dependency lockfile updates, and complete
-   Gitleaks coverage against a trusted full-history clone.
+## 3. Residual Risks & What Could Not Be Verified
 
-The data inventory correctly states that cloud/provider encryption and backup
-controls cannot be verified from repository code. Human review of provider
-configuration and operational readiness is required.
+### Key Residual Risks
 
-## Not verified
+1. **Unfixed Base-Image CVEs:** The 5 container images carry upstream Debian Trixie/Bookworm unfixed High/Critical advisories (`CVE-2023-45853` in Redis `zlib1g`, `CVE-2026-6653` in Postgres `libxml2`, plus `libssl3t64`/`libsqlite3-0`/`util-linux`/`perl-base`). Current reachability assessments in `docs/security-baseline.md:416-447` hold for present code paths, but must be re-evaluated whenever features change or vendor patches drop (review date noted: 2026-12-21).
+2. **Backup Tombstone Window (`F-06`):** Until an automated external deletion-tombstone feed is built, emergency DB restoration risks restoring deleted accounts unless manually reconciled.
+3. **Unpurged Admin Request Tables:** `admin_role_grant_requests` and `admin_account_deletion_requests` retain requester/target/approver IDs and reason text indefinitely (`docs/data-inventory.md:32-33`).
+4. **Offline Scanner Cache Exposure on Lost Device:** While `apps/web/src/lib/checkin-storage.ts` never stores JWTs or signed tickets, a lost unlocked organizer device retains event-scoped ticket SHA-256 hashes and offline scan timestamps until logout or event end.
+5. **Third-Party Windows Binary Licensing:** Optional `@img/sharp-win32-x64` (`Apache-2.0 AND LGPL-3.0-or-later`) requires legal review if ever redistributed (`docs/security-baseline.md:375-387`).
 
-- Production deployment configuration, managed PostgreSQL/Redis CA trust,
-  origin/proxy settings, cloud storage policy, and backup/deletion controls.
-- Live Google OAuth/provider behavior.
-- A separately authored black-box probe script; executed live integration
-  tests covered the requested HTTP/socket attack cases, but were not standalone
-  probes against an independently running deployed application.
-- Full all-ref Gitleaks coverage: `--all` scanned 202 commits while Git reports
-  353 commits reachable across refs; the historical alert is likely a false
-  positive but must be reviewed.
-- Fresh OSV and Trivy results after the latest lockfile changes.
-- OAuth behavior with live Google accounts and the production browser
-  population.
-- Exhaustive compliance with every ASVS Level 2 requirement; the checklist is
-  limited to repository-relevant controls and available evidence.
+### What Could Not Be Verified and Why
+
+1. **External Cloud / Managed Infrastructure Controls:** AWS S3 IAM/KMS/bucket policies (`infra/aws/*.json` templates were validated locally, not against live AWS accounts), Google OAuth consent screen/domain restrictions, Resend DNS/DKIM/API enforcement, managed PostgreSQL/Redis CA rotation, WAF/edge rate limits, and GitHub repository branch protection / reviewer / secret-manager permissions cannot be audited from repository source code alone.
+2. **Real-Network End-to-End Web Push Delivery:** `web-push-provider.spec.ts` mocks `web-push` (`sendNotification`), and no live external push-provider relay was invoked over the public internet during local tests.
+3. **`PATCH /api/v1/me/privacy-consents` in the `tsx` E2E Harness:** When probing via `apps/api/test/e2e/server.ts` (`tsx` runtime), `PrivacyController.updatePrivacyConsents` threw `500 TypeError` because `PrivacyController` lacks an entry in `apps/api/test/e2e/install-decorator-metadata.ts` (`tsx` does not emit `design:paramtypes` metadata; compiled `tsc` production builds are unaffected, and `PrivacyService` consent updates are verified in `privacy.integration.ts`). Consent rows in `probe-api.mjs` were inserted cleanly in PostgreSQL to exercise `CheckinsRepository.lookup` and `AnalyticsService.exportAttendees` live.
+4. **Production Key Rotation Runbooks Under Load:** JWT, ticket-signing, and push-encryption rotation are covered by unit/integration tests and startup schema checks, not exercised via a live canary rolling restart.

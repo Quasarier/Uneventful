@@ -540,7 +540,7 @@ node - "$INTEGRATION_RESULTS" <<'NODE'
 const fs = require('node:fs');
 const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const count = report.numTotalTests;
-const minimum = 138;
+const minimum = 142;
 console.log(`API integration test count: ${count}`);
 if (!Number.isSafeInteger(count) || count < minimum) {
 console.error(`The API integration suite ran ${count} tests; minimum is ${minimum}.`);

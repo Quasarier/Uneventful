@@ -8,9 +8,10 @@ import {
   Req,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ClubMembershipStatus } from '../../generated/prisma/client';
+import { ClubMembershipStatus, UserRole } from '../../generated/prisma/client';
 import type { AuthenticatedRequest } from '../auth/auth.types';
 import { PrismaService } from '../database/prisma.service';
+import type { ClubVerificationResponseDto } from './dto/club-verification-response.dto';
 
 @Controller('clubs')
 export class ClubVerificationController {
@@ -22,14 +23,14 @@ export class ClubVerificationController {
     @Req() request: AuthenticatedRequest,
     @Param('clubId', ParseUUIDPipe) clubId: string,
   ) {
-    const userId = request.user?.id;
-    if (!userId) throw new UnauthorizedException();
+    const principal = request.user;
+    if (!principal) throw new UnauthorizedException();
     const club = await this.prisma.club.findFirst({
       where: {
         id: clubId,
         deletedAt: null,
         memberships: {
-          some: { userId, status: ClubMembershipStatus.ACTIVE },
+          some: { userId: principal.id, status: ClubMembershipStatus.ACTIVE },
         },
       },
       select: {
@@ -40,6 +41,11 @@ export class ClubVerificationController {
       },
     });
     if (!club) throw new NotFoundException('Club verification not found.');
-    return club;
+    const response: ClubVerificationResponseDto = {
+      verificationStatus: club.verificationStatus,
+      updatedAt: club.updatedAt,
+      ...(principal.role === UserRole.ADMIN ? { verificationReason: club.verificationReason } : {}),
+    };
+    return response;
   }
 }

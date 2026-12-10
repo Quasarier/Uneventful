@@ -511,6 +511,9 @@ export class AdminService {
     if (actor.id === userId) throw new NotFoundException('User not found.');
     const reason = cleanReason(reasonInput);
     const sessionsRevoked = await this.prisma.$transaction(async (transaction) => {
+      await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "users" WHERE "id" = ${userId}::uuid FOR UPDATE
+      `;
       const user = await transaction.user.findFirst({
         where: { id: userId, isActive: true, deletedAt: null },
         select: { id: true, role: true, tokenVersion: true },
@@ -632,6 +635,9 @@ export class AdminService {
     if (actor.id === userId) throw new NotFoundException('User not found.');
     const reason = cleanReason(reasonInput);
     const sessionsRevoked = await this.prisma.$transaction(async (transaction) => {
+      await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "users" WHERE "id" = ${userId}::uuid FOR UPDATE
+      `;
       const user = await transaction.user.findFirst({
         where: { id: userId, deletedAt: null },
         select: { id: true, role: true, tokenVersion: true },
