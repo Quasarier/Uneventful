@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
+  ClubVerificationStatus,
+  EventStatus,
   NotificationConsentAction,
   PrivacyConsentType,
   RsvpStatus,
@@ -19,7 +21,7 @@ export class EventDashboardRepository {
 
     const event = await this.prisma.event.findFirst({
       where: { id: eventId, deletedAt: null },
-      select: { id: true, clubId: true },
+      select: { id: true, clubId: true, status: true },
     });
     if (!event) {
       return false;
@@ -27,13 +29,19 @@ export class EventDashboardRepository {
     if (actor.role === 'ADMIN') {
       return true;
     }
+    if (event.status !== EventStatus.APPROVED) {
+      return false;
+    }
 
     const membership = await this.prisma.clubMembership.findFirst({
       where: {
         userId: actor.id,
         clubId: event.clubId,
         status: 'ACTIVE',
-        club: { deletedAt: null },
+        club: {
+          deletedAt: null,
+          verificationStatus: { not: ClubVerificationStatus.SUSPENDED },
+        },
         user: { isActive: true, deletedAt: null },
       },
       select: { id: true },

@@ -27,6 +27,7 @@ const OAUTH_COOKIE = '__Secure-uneventful_oauth';
 const AUTH_COOKIE_PATH = '/api/v1/auth';
 const CALLBACK_COOKIE_PATH = `${AUTH_COOKIE_PATH}/google/callback`;
 const AUTH_RATE_WINDOW_MS = 15 * 60_000;
+const AUTH_SESSION_RATE_WINDOW_MS = 60_000;
 
 @Controller('auth')
 export class AuthController {
@@ -109,6 +110,7 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<PublicSession> {
     this.assertCookieRequest(request);
+    await this.consumeSessionRateLimit(request);
     let session: AuthSession;
     try {
       session = await this.authService.refresh(this.getCookie(request, REFRESH_COOKIE));
@@ -131,6 +133,7 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
     this.assertCookieRequest(request);
+    await this.consumeSessionRateLimit(request);
     this.clearRefreshCookie(response);
     const familyId = await this.authService.logout(this.getCookie(request, REFRESH_COOKIE));
     if (familyId) {
@@ -171,6 +174,15 @@ export class AuthController {
     ) {
       throw new ForbiddenException('Request origin or CSRF header is not allowed.');
     }
+  }
+
+  private consumeSessionRateLimit(request: AuthenticatedRequest): Promise<void> {
+    return this.rateLimit.consume(
+      'auth-session-ip',
+      this.getClientIp(request),
+      this.config.get('AUTH_SESSION_RATE_LIMIT_PER_MINUTE', { infer: true }),
+      AUTH_SESSION_RATE_WINDOW_MS,
+    );
   }
 
   private getClientIp(request: AuthenticatedRequest): string {

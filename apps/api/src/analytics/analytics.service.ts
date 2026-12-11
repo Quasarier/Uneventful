@@ -490,7 +490,11 @@ export class AnalyticsService {
     if (actor.role !== 'STUDENT') throw new NotFoundException('Club not found.');
     await this.prisma.$transaction(async (tx) => {
       const club = await tx.club.findFirst({
-        where: { id: clubId, deletedAt: null },
+        where: {
+          id: clubId,
+          deletedAt: null,
+          verificationStatus: ClubVerificationStatus.VERIFIED,
+        },
         select: { id: true },
       });
       if (!club) throw new NotFoundException('Club not found.');

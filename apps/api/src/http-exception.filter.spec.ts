@@ -8,7 +8,12 @@ function createHttpHost(path = '/api/v1/events') {
     status: vi.fn().mockReturnThis(),
     json: vi.fn(),
   };
-  const request = { path, method: 'GET', baseUrl: '', route: undefined };
+  const request: Record<string, unknown> = {
+    path,
+    method: 'GET',
+    baseUrl: '',
+    route: undefined,
+  };
   const host = {
     switchToHttp: () => ({
       getResponse: () => response,
@@ -172,5 +177,53 @@ describe('HttpExceptionFilter', () => {
       message: 'Event not found.',
       path: '/api/v1/events/:id/image',
     });
+  });
+
+  it('returns identical masked responses for admin-only and unmatched 404s', () => {
+    const filter = new HttpExceptionFilter();
+    const adminResponse = { setHeader: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn() };
+    const unknownResponse = {
+      setHeader: vi.fn(),
+      status: vi.fn().mockReturnThis(),
+      json: vi.fn(),
+    };
+    const adminRequest: Record<string, unknown> = {
+      path: '/api/v1/admin/users',
+      method: 'GET',
+      baseUrl: '',
+      route: { path: '/api/v1/admin/users' },
+      adminOnly: true,
+    };
+    const unknownRequest: Record<string, unknown> = {
+      path: '/api/v1/unknown-route',
+      method: 'GET',
+      baseUrl: '',
+      route: undefined,
+    };
+    const makeHost = (response: typeof adminResponse, request: Record<string, unknown>) => ({
+      switchToHttp: () => ({ getResponse: () => response, getRequest: () => request }),
+    });
+
+    filter.catch(
+      new NotFoundException('Resource not found.'),
+      makeHost(adminResponse, adminRequest) as never,
+    );
+    filter.catch(
+      new NotFoundException('Cannot GET /api/v1/unknown-route'),
+      makeHost(unknownResponse, unknownRequest) as never,
+    );
+
+    const expected = {
+      statusCode: 404,
+      code: 'NOT_FOUND',
+      message: 'Resource not found.',
+      path: '/unmatched',
+    };
+    expect(adminResponse.status).toHaveBeenCalledWith(404);
+    expect(unknownResponse.status).toHaveBeenCalledWith(404);
+    expect(adminResponse.json).toHaveBeenCalledWith(expected);
+    expect(unknownResponse.json).toHaveBeenCalledWith(expected);
+    expect(adminResponse.setHeader).not.toHaveBeenCalled();
+    expect(unknownResponse.setHeader).not.toHaveBeenCalled();
   });
 });

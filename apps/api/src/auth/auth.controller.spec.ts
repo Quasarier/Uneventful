@@ -32,6 +32,7 @@ describe('AuthController', () => {
   };
   let oauthStartLimit: number;
   let oauthCallbackLimit: number;
+  let authSessionLimit: number;
   let response: Response;
   let responseMethods: {
     cookie: ReturnType<typeof vi.fn>;
@@ -66,6 +67,7 @@ describe('AuthController', () => {
     };
     oauthStartLimit = 1200;
     oauthCallbackLimit = 1200;
+    authSessionLimit = 120;
     responseMethods = {
       cookie: vi.fn(),
       clearCookie: vi.fn(),
@@ -82,6 +84,8 @@ describe('AuthController', () => {
             return oauthStartLimit;
           case 'GOOGLE_OAUTH_CALLBACK_RATE_LIMIT_PER_15_MINUTES':
             return oauthCallbackLimit;
+          case 'AUTH_SESSION_RATE_LIMIT_PER_MINUTE':
+            return authSessionLimit;
           default:
             return undefined;
         }
@@ -135,6 +139,58 @@ describe('AuthController', () => {
         path: '/api/v1/auth',
       }),
     );
+  });
+
+  it('applies the configured per-IP limit to refresh and logout before database access', async () => {
+    authSessionLimit = 75;
+    authService.refresh.mockResolvedValue({
+      accessToken: 'access-token',
+      refreshToken: 'rotated-refresh-token',
+      expiresIn: 900,
+    });
+
+    await controller.refresh(
+      makeRequest({ origin: WEB_ORIGIN, 'x-uneventful-csrf': '1' }),
+      response,
+    );
+    await controller.logout(
+      makeRequest({ origin: WEB_ORIGIN, 'x-uneventful-csrf': '1' }),
+      response,
+    );
+
+    expect(rateLimit.consume).toHaveBeenNthCalledWith(
+      1,
+      'auth-session-ip',
+      '192.0.2.10',
+      75,
+      60_000,
+    );
+    expect(rateLimit.consume).toHaveBeenNthCalledWith(
+      2,
+      'auth-session-ip',
+      '192.0.2.10',
+      75,
+      60_000,
+    );
+    expect(rateLimit.consume.mock.invocationCallOrder[0]).toBeLessThan(
+      authService.refresh.mock.invocationCallOrder[0]!,
+    );
+    expect(rateLimit.consume.mock.invocationCallOrder[1]).toBeLessThan(
+      authService.logout.mock.invocationCallOrder[0]!,
+    );
+    expect(authService.refresh).toHaveBeenCalledOnce();
+    expect(authService.logout).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a rate-limited refresh before querying the session store', async () => {
+    rateLimit.consume.mockRejectedValue(new AuthRateLimitExceededException());
+
+    await expect(
+      controller.refresh(makeRequest({ origin: WEB_ORIGIN, 'x-uneventful-csrf': '1' }), response),
+    ).rejects.toBeInstanceOf(AuthRateLimitExceededException);
+
+    expect(rateLimit.consume).toHaveBeenCalledWith('auth-session-ip', '192.0.2.10', 120, 60_000);
+    expect(authService.refresh).not.toHaveBeenCalled();
   });
 
   it('clears a tampered refresh cookie after rejecting it', async () => {
