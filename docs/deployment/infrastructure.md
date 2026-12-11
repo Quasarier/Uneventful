@@ -181,9 +181,12 @@ deleted after that snapshot. See [the data inventory and retention policy](../da
 Deleting live records does not rewrite immutable backups. Let backup artifacts
 expire on the documented schedule, restrict restore access, and after every
 restore replay deletion/anonymization tombstones recorded since the snapshot
-before enabling user traffic. Keep restore databases private and destroy them
-after verification. This process needs an operational tombstone ledger and
-restore automation before claiming immediate erasure from backups.
+before enabling user traffic. `scripts/backup-postgres.sh restore` requires
+`RESTORE_DELETION_TOMBSTONES_FILE`, performs a dry run and applies replay before
+reporting success. The tombstone file must come from an independently retained,
+restricted deletion ledger; a database snapshot cannot supply deletions made
+after it was created. Keep restore databases private and destroy them after
+verification.
 
 ## Deployment workflow template
 

@@ -20,12 +20,15 @@
 3. Provision an isolated, private restore target. Do not point the application
    at it until restore validation is complete.
 4. Run `scripts/backup-postgres.sh restore <encrypted-backup>` using the
-   approved restore identity. Verify database constraints and expected
-   row-count ranges with `scripts/test-postgres-backup-restore.sh` or the
-   deployment-specific integrity checks.
-5. Replay tombstones against the restored database. The default is a
-   read-only dry run; inspect the matched and pending counts, then require
-   `--apply` to make changes:
+   approved restore identity and set `RESTORE_DELETION_TOMBSTONES_FILE` to
+   the separately retained tombstone file. The restore command refuses to
+   start if the file is absent, unreadable, empty, or malformed. After the
+   database restore, it runs a read-only replay dry run and then applies the
+   tombstones; it reports success only after both steps succeed. Keep the
+   application offline until replay and restore validation finish.
+
+   For an explicit operator-reviewed replay outside the wrapper, preserve
+   the same dry-run-before-apply sequence:
 
    ```sh
    RESTORE_DATABASE_URL="$RESTORED_MIGRATION_DATABASE_URL" \
@@ -35,10 +38,11 @@
    ```
 
    The restore URL must use `sslmode=verify-full` and the configured database
-   CA bundle. Replay is idempotent; run it again after interruptions and
-   require zero users needing anonymization before proceeding.
+   CA bundle. Replay is idempotent; after interruptions, rerun replay and
+   require zero users needing anonymization before proceeding. Never use an
+   empty tombstone file as a substitute for an unavailable independent feed.
 
-6. Verify migrations, application-role privileges, readiness, and critical
+5. Verify migrations, application-role privileges, readiness, and critical
    workflows. Obtain incident commander approval before switching traffic.
-7. Retain the original evidence under the approved retention schedule and
+6. Retain the original evidence under the approved retention schedule and
    destroy temporary restore databases after the incident review.
