@@ -42,6 +42,7 @@ import { VenuesService } from '../src/venues/venues.service';
 import { ConfigService } from '@nestjs/config';
 import { HttpExceptionFilter } from '../src/http-exception.filter';
 import { AnalyticsService } from '../src/analytics/analytics.service';
+import { EventDashboardRepository } from '../src/realtime/event-dashboard.repository';
 import { hashGoogleSubject } from '../src/auth/google-subject-hash';
 
 let authService: AuthService;
@@ -1314,9 +1315,9 @@ describe('admin access PostgreSQL/Redis integration', () => {
     ).toBe(beforeRead + 1);
   });
 
-  it('hides and cancels future approved club events, invalidates caches, and notifies once', async () => {
+  it('cancels in-progress approved club events and disables their dashboard', async () => {
     const actor = await createSession('ADMIN');
-    const organizer = await createSession('STUDENT');
+    const organizer = await createSession('ORGANIZER');
     const attendee = await createSession('STUDENT');
     const categoryId = randomUUID();
     const clubId = randomUUID();
@@ -1353,9 +1354,26 @@ describe('admin access PostgreSQL/Redis integration', () => {
         approvedAt: new Date(),
       },
     });
+    await prisma!.clubMembership.create({
+      data: {
+        userId: organizer.principal.id,
+        clubId,
+        role: 'OFFICER',
+        status: 'ACTIVE',
+      },
+    });
     await prisma!.rsvp.create({
       data: { eventId, userId: attendee.principal.id, status: RsvpStatus.GOING },
     });
+    const dashboard = new EventDashboardRepository(prisma!);
+    await prisma!.event.update({
+      where: { id: eventId },
+      data: {
+        startAt: new Date(Date.now() - 30 * 60_000),
+        endAt: new Date(Date.now() + 30 * 60_000),
+      },
+    });
+    expect(await dashboard.canJoin(eventId, organizer.principal)).toBe(true);
 
     const cacheKey = `stage12-admin-test:${randomUUID()}`;
     await analyticsCache.getOrCompute(
@@ -1382,6 +1400,7 @@ describe('admin access PostgreSQL/Redis integration', () => {
     const event = await prisma!.event.findUniqueOrThrow({ where: { id: eventId } });
     expect(event.status).toBe(EventStatus.CANCELLED);
     expect(event.deletedAt).toBeInstanceOf(Date);
+    expect(await dashboard.canJoin(eventId, organizer.principal)).toBe(false);
     expect(await prismaRedis!.get(cacheKey)).toBeNull();
     expect(
       await prisma!.notification.count({

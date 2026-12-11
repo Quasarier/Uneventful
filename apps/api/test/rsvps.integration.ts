@@ -1348,6 +1348,10 @@ describe('RSVP PostgreSQL concurrency integration', () => {
       }),
     ).not.toBeNull();
 
+    await appPrisma.club.update({
+      where: { id: clubId },
+      data: { verificationStatus: 'VERIFIED' },
+    });
     const followingResponse = await requestAs(studentId(1), 'GET', '/recommendations');
     expect(followingResponse.status).toBe(200);
     const followResponse = await requestAs(studentId(1), 'POST', `/clubs/${clubId}/follow`);
@@ -1355,6 +1359,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
     const followAudit = await appPrisma.auditLog.findFirstOrThrow({
       where: { actorId: studentId(1), action: 'CLUB_FOLLOWED', entityId: clubId },
     });
+
     expect(followAudit.actorIp).toBeTruthy();
     const followedRecommendations = await requestAs(studentId(1), 'GET', '/recommendations');
     const followed: { data: Array<{ event: { id: string }; reason: string }> } =
@@ -1413,6 +1418,34 @@ describe('RSVP PostgreSQL concurrency integration', () => {
         where: { actorId: studentId(0), action: 'RECOMMENDATION_DATA_DELETED' },
       }),
     ).not.toBeNull();
+  });
+
+  it('allows follows only for verified clubs while preserving unfollow for suspended clubs', async () => {
+    const unverified = await requestAs(studentId(5), 'POST', `/clubs/${clubId}/follow`);
+    expect(unverified.status).toBe(404);
+    expect(
+      await appPrisma.clubFollow.count({
+        where: { userId: studentId(5), clubId },
+      }),
+    ).toBe(0);
+
+    await appPrisma.club.update({
+      where: { id: clubId },
+      data: { verificationStatus: 'VERIFIED' },
+    });
+    expect((await requestAs(studentId(5), 'POST', `/clubs/${clubId}/follow`)).status).toBe(201);
+
+    await appPrisma.club.update({
+      where: { id: clubId },
+      data: { verificationStatus: 'SUSPENDED' },
+    });
+    expect((await requestAs(studentId(6), 'POST', `/clubs/${clubId}/follow`)).status).toBe(404);
+    expect((await requestAs(studentId(5), 'DELETE', `/clubs/${clubId}/follow`)).status).toBe(200);
+    expect(
+      await appPrisma.clubFollow.count({
+        where: { userId: studentId(5), clubId },
+      }),
+    ).toBe(0);
   });
 
   it('issues signed ticket IDs and does not reset a USED ticket during regeneration', async () => {
@@ -2003,7 +2036,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
     await expect(response.json()).resolves.toMatchObject({ status: 'VALID' });
   });
 
-  it('rejects forged, wrong-event, expired and wrong-kid tickets with masked 404 responses', async () => {
+  it('rejects invalid tickets but preserves access for existing RSVPs to private events', async () => {
     const first = await createRsvpWithTicket(primaryEventId, studentId(0));
     const otherEventId = await createEvent(2);
     const second = await createRsvpWithTicket(otherEventId, studentId(1));
@@ -2023,15 +2056,7 @@ describe('RSVP PostgreSQL concurrency integration', () => {
       ticket: unknownKid,
       deviceId: randomUUID(),
     });
-    const hiddenEvent = await createEvent(2);
-    const hidden = await createRsvpWithTicket(hiddenEvent, studentId(2));
-    await appPrisma.event.update({ where: { id: hiddenEvent }, data: { isPublic: false } });
-    const hiddenTicket = await requestAs(organizerId, 'POST', `/events/${hiddenEvent}/checkins`, {
-      ticket: hidden.ticketToken,
-      deviceId: randomUUID(),
-    });
-
-    for (const response of [wrongEvent, forged, wrongKey, hiddenTicket]) {
+    for (const response of [wrongEvent, forged, wrongKey]) {
       expect(response.status).toBe(404);
       await expect(response.json()).resolves.toMatchObject({
         statusCode: 404,
@@ -2039,6 +2064,26 @@ describe('RSVP PostgreSQL concurrency integration', () => {
         message: 'Event not found.',
       });
     }
+
+    const privateEvent = await createEvent(2);
+    const privateRsvp = await createRsvpWithTicket(privateEvent, studentId(2));
+    await appPrisma.event.update({ where: { id: privateEvent }, data: { isPublic: false } });
+    const privateIssued = await requestAs(
+      studentId(2),
+      'POST',
+      `/events/${privateEvent}/rsvp/ticket`,
+    );
+    expect(privateIssued.status).toBe(201);
+    const privateTicket: { token: string } = await privateIssued.json();
+    const privateCheckin = await requestAs(
+      organizerId,
+      'POST',
+      `/events/${privateEvent}/checkins`,
+      { ticket: privateTicket.token, deviceId: randomUUID() },
+    );
+    expect(privateCheckin.status).toBe(201);
+    await expect(privateCheckin.json()).resolves.toMatchObject({ status: 'VALID' });
+    expect(privateRsvp.id).toBe(ticketSigner.verify(privateTicket.token).rsvpId);
 
     await appPrisma.ticket.update({
       where: { rsvpId: first.id },
@@ -2132,6 +2177,27 @@ describe('RSVP PostgreSQL concurrency integration', () => {
       { scans: Array.from({ length: 51 }, () => scan) },
     );
     expect(tooMany.status).toBe(400);
+
+    const privateEventId = await createEvent(2);
+    const privateRsvp = await createRsvpWithTicket(privateEventId, studentId(4));
+    const privateClaims = ticketSigner.verify(privateRsvp.ticketToken);
+    await appPrisma.event.update({ where: { id: privateEventId }, data: { isPublic: false } });
+    const privateSync = await requestAs(
+      organizerId,
+      'POST',
+      `/events/${privateEventId}/checkins/sync`,
+      {
+        scans: [
+          {
+            ticketIdHash: TicketSigningService.hashTicketId(privateClaims.ticketId),
+            deviceId: randomUUID(),
+            scannedAt: new Date().toISOString(),
+          },
+        ],
+      },
+    );
+    expect(privateSync.status).toBe(201);
+    await expect(privateSync.json()).resolves.toMatchObject({ data: [{ status: 'VALID' }] });
   });
 
   it('revalidates offline scans against current ticket state at sync time', async () => {
