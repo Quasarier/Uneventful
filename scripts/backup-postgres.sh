@@ -58,12 +58,32 @@ if [ "$mode" = backup ]; then
   trap - EXIT
   echo "Encrypted database backup written."
 else
-  if [ -z "${RESTORE_DATABASE_URL:-}" ] || [ ! -f "$backup_file" ]; then
-    echo "RESTORE_DATABASE_URL and an existing backup file are required." >&2
+  if [ -z "${RESTORE_DATABASE_URL:-}" ] ||
+    [ ! -f "$backup_file" ] ||
+    [ -z "${RESTORE_DELETION_TOMBSTONES_FILE:-}" ] ||
+    [ ! -r "$RESTORE_DELETION_TOMBSTONES_FILE" ]; then
+    echo "RESTORE_DATABASE_URL, an existing backup file, and a readable RESTORE_DELETION_TOMBSTONES_FILE are required." >&2
     exit 2
   fi
+  node - "$RESTORE_DELETION_TOMBSTONES_FILE" <<'NODE'
+const { readFileSync } = require('node:fs');
+const path = process.argv[2];
+const ids = readFileSync(path, 'utf8').split(/\r?\n/).filter(Boolean);
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+if (ids.length === 0 || ids.some((id) => !uuid.test(id))) {
+  throw new Error('Deletion tombstone file must contain one or more UUIDs.');
+}
+NODE
   validate_database_tls "$RESTORE_DATABASE_URL"
   node "$script_dir/backup-crypto.mjs" decrypt <"$backup_file" |
     psql "$RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1
+  RESTORE_DATABASE_URL="$RESTORE_DATABASE_URL" \
+    DATABASE_TLS_CA_CERT_PATH="${DATABASE_TLS_CA_CERT_PATH:-}" \
+    node "$script_dir/replay-deletion-tombstones" \
+      --file "$RESTORE_DELETION_TOMBSTONES_FILE" --dry-run
+  RESTORE_DATABASE_URL="$RESTORE_DATABASE_URL" \
+    DATABASE_TLS_CA_CERT_PATH="${DATABASE_TLS_CA_CERT_PATH:-}" \
+    node "$script_dir/replay-deletion-tombstones" \
+      --file "$RESTORE_DELETION_TOMBSTONES_FILE" --apply
   echo "Database restore completed."
 fi
