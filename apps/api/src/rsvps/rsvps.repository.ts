@@ -442,11 +442,20 @@ export class RsvpsRepository {
   async issueTicket(eventId: string, userId: string) {
     return this.prisma.$transaction(async (tx) => {
       await this.lockEvent(tx, eventId);
-      const event = await tx.event.findUnique({ where: { id: eventId } });
-      if (!event || event.deletedAt || !event.isPublic) {
-        throw new NotFoundException('Event not found.');
-      }
-      if (event.status !== EventStatus.APPROVED) {
+      const event = await tx.event.findFirst({
+        where: {
+          id: eventId,
+          deletedAt: null,
+          status: EventStatus.APPROVED,
+          club: {
+            is: {
+              deletedAt: null,
+              verificationStatus: { not: ClubVerificationStatus.SUSPENDED },
+            },
+          },
+        },
+      });
+      if (!event) {
         throw new NotFoundException('Event not found.');
       }
       if (TicketSigningService.expiresAt(event.endAt) <= new Date()) {
@@ -493,11 +502,20 @@ export class RsvpsRepository {
         throw new Error('RSVP promotion job does not match its outbox record.');
       }
 
-      const event = await tx.event.findUnique({ where: { id: eventId } });
+      const event = await tx.event.findFirst({
+        where: {
+          id: eventId,
+          club: {
+            is: {
+              deletedAt: null,
+              verificationStatus: { not: ClubVerificationStatus.SUSPENDED },
+            },
+          },
+        },
+      });
       if (
         !event ||
         event.deletedAt ||
-        !event.isPublic ||
         event.status !== EventStatus.APPROVED ||
         event.startAt <= new Date() ||
         event.endAt <= new Date() ||

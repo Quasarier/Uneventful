@@ -128,6 +128,7 @@ const environmentSchema = z
       .min(30)
       .max(10_000)
       .default(1_200),
+    AUTH_SESSION_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(600).default(120),
     OBJECT_STORAGE_BUCKET: z
       .string()
       .min(3)

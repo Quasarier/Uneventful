@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import {
   CheckInMethod,
+  ClubVerificationStatus,
   EventStatus,
   NotificationConsentAction,
   PrivacyConsentType,
@@ -44,7 +45,6 @@ const ticketWithRsvp = {
         select: {
           id: true,
           endAt: true,
-          isPublic: true,
           status: true,
           deletedAt: true,
         },
@@ -354,7 +354,6 @@ export class CheckinsRepository {
       ticket.status === TicketStatus.REVOKED ||
       ticket.rsvp.status === RsvpStatus.CANCELLED ||
       ticket.rsvp.status === RsvpStatus.WAITLISTED ||
-      !ticket.rsvp.event.isPublic ||
       ticket.rsvp.event.deletedAt ||
       ticket.rsvp.event.status !== EventStatus.APPROVED ||
       new Date(scan.scannedAt) > ticket.expiresAt ||
@@ -468,7 +467,6 @@ export class CheckinsRepository {
       (ticket.status === TicketStatus.USED
         ? ticket.rsvp.status === RsvpStatus.CHECKED_IN
         : ticket.rsvp.status === RsvpStatus.GOING) &&
-      ticket.rsvp.event.isPublic &&
       !ticket.rsvp.event.deletedAt &&
       ticket.rsvp.event.status === EventStatus.APPROVED &&
       ticket.expiresAt.getTime() === claims.expiresAt,
@@ -490,14 +488,14 @@ export class CheckinsRepository {
       where: {
         id: eventId,
         deletedAt: null,
-        isPublic: true,
         status: EventStatus.APPROVED,
-        ...(actor.role === 'ADMIN'
-          ? {}
-          : {
-              club: {
-                is: {
-                  deletedAt: null,
+        club: {
+          is: {
+            deletedAt: null,
+            verificationStatus: { not: ClubVerificationStatus.SUSPENDED },
+            ...(actor.role === 'ADMIN'
+              ? {}
+              : {
                   memberships: {
                     some: {
                       userId: actor.id,
@@ -505,9 +503,9 @@ export class CheckinsRepository {
                       user: { isActive: true, deletedAt: null },
                     },
                   },
-                },
-              },
-            }),
+                }),
+          },
+        },
       },
       select: { id: true, endAt: true },
     });

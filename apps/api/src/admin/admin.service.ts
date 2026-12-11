@@ -1529,7 +1529,7 @@ export class AdminService {
         clubId,
         status: EventStatus.APPROVED,
         deletedAt: null,
-        startAt: { gt: now },
+        endAt: { gt: now },
       },
       select: {
         id: true,

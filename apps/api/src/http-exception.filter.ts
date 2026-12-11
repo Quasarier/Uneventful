@@ -105,8 +105,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const maskedAdminNotFound =
       status === HttpStatus.NOT_FOUND && 'adminOnly' in request && request.adminOnly === true;
     const safeRoute = getSafeRouteTemplate(request);
-    const path =
-      safeRoute !== '/unmatched'
+    const path = maskedAdminNotFound
+      ? '/unmatched'
+      : safeRoute !== '/unmatched'
         ? safeRoute
         : status === HttpStatus.NOT_FOUND || status >= HttpStatus.INTERNAL_SERVER_ERROR
           ? '/unmatched'
@@ -141,7 +142,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
           ? 'Internal server error'
           : maskedAdminNotFound
             ? 'Resource not found.'
-            : message,
+            : status === HttpStatus.NOT_FOUND && safeRoute === '/unmatched'
+              ? 'Resource not found.'
+              : message,
       path,
     });
   }

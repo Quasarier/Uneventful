@@ -78,6 +78,7 @@ export type AuthRateLimitScope =
   | 'api-anonymous-ip'
   | 'google-start-ip'
   | 'google-callback-ip'
+  | 'auth-session-ip'
   | 'google-account'
   | 'event-image-ip'
   | 'event-image-user'

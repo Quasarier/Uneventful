@@ -29,6 +29,8 @@ if command -v cygpath >/dev/null 2>&1; then
 fi
 compose=(docker compose --project-name "$project_name" --env-file "$compose_env_file" --file "$compose_repo_root/compose.prod-like.yml")
 
+bash "$script_dir/test-backup-postgres-restore-contract.sh"
+
 set -a
 source "$env_file"
 set +a
